@@ -12,7 +12,7 @@ use super::*;
 
 use arena_shared::abilities::AbilitySlot;
 use arena_shared::classes::{Brain, Chill, Shell, Trick};
-use arena_shared::map::{FlowField, Map};
+use arena_shared::map::{Act, FlowField, Map, Pursuit};
 use arena_shared::rooms::{RoomKey, ZOMBIES};
 
 use crate::fx::spawn_fx;
@@ -56,35 +56,9 @@ pub(crate) struct Mob {
     /// A kiter backs off until the first tick, and may again from the second: in short bursts,
     /// standing its ground in between, so it can be caught.
     retreat: (u32, u32),
-    /// When it first found no route on foot to its prey (`CLIMB_AFTER_TICKS` of none, it climbs).
-    unrouted_since: Option<u32>,
-    /// A climb under way: the spot it's climbing to, and when it gives up on getting there.
-    climbing: Option<(Vec2, u32)>,
-}
-
-/// How far (meters) a monster has to get from where it was to count as having got somewhere, and
-/// how long it may have no route before it climbs: onto higher ground nearer its prey (`climb_spot`).
-const CLIMB_AFTER_TICKS: u32 = 2 * TICK_HZ as u32;
-/// How fast it climbs (meters a second), and how long it keeps at it before giving up.
-const CLIMB_SPEED: f32 = 2.2;
-const CLIMB_GIVE_UP_TICKS: u32 = 10 * TICK_HZ as u32;
-/// How far (tiles) a climbing monster looks for higher ground, and how much higher (meters).
-const CLIMB_REACH_TILES: i32 = 6;
-const CLIMB_RISE: f32 = 0.5;
-
-/// The nearest standing spot within `CLIMB_REACH_TILES` on higher ground than `from`, and nearer
-/// `prey` by a good way: where a monster that can't get to its prey climbs to (a roof, a terrace).
-fn climb_spot(map: &Map, from: Vec2, prey: Vec2) -> Option<Vec2> {
-    let here = Map::tile_of(from);
-    let rise = map.height_at(from) + CLIMB_RISE;
-    let nearer = from.distance(prey) - 1.0;
-    let r = CLIMB_REACH_TILES;
-    (-r..=r)
-        .flat_map(|dy| (-r..=r).map(move |dx| here + IVec2::new(dx, dy)))
-        .filter(|t| map.walkable(*t))
-        .map(|t| map.stand(t))
-        .filter(|p| map.height_at(*p) > rise && p.distance(prey) < nearer)
-        .min_by(|a, b| a.distance_squared(from).total_cmp(&b.distance_squared(from)))
+    /// How it gets at its prey: the route, or, with none on foot, the closest spot it can reach on
+    /// foot and a climb from there (`Pursuit`).
+    pursuit: Pursuit,
 }
 
 impl Mob {
@@ -93,7 +67,7 @@ impl Mob {
         let tricks = def.map_or(&[][..], |m| &m.tricks[..]);
         // Each trick's first go comes a while in, not all at once.
         let ready_at = tricks.iter().map(|trick| now + trick_every(trick).map_or(0, |every| fastrand::u32(every / 3..=every))).collect();
-        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), unrouted_since: None, climbing: None }
+        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default() }
     }
 }
 
@@ -108,13 +82,6 @@ fn trick_every(trick: &Trick) -> Option<u32> {
         | Trick::Blink { every_ticks, .. } => Some(*every_ticks),
         _ => None,
     }
-}
-
-/// Where a monster walks to get at `goal`: straight at it when there's a clear line, else one step
-/// at a time down its room's flow field (`field`), round whatever's in the way, sliding along walls
-/// as it goes (`PlayerInput::walk`). Walking a route like this never has to see the goal.
-fn steer(map: &Map, field: Option<&FlowField>, pos: Vec2, goal: Vec2, input: &mut PlayerInput) {
-    (input.move_to, input.walk) = map.steer(field, pos, goal);
 }
 
 /// Server-only: each room's flow field toward its prey: when it was made, and the tiles the prey
@@ -216,6 +183,7 @@ pub(super) fn think(
         let might = crate::combat::might_of(might);
         let side = (*room, *team);
         input.walk = Vec2::ZERO;
+        input.fire = false;
         let target = prey
             .iter()
             .filter(|(_, r, t)| *r == room && t.0 != ZOMBIES)
@@ -233,34 +201,24 @@ pub(super) fn think(
             Some(shot) => shot.edge_reach() * 0.85,
             None => def.attack.hit_span(false).map_or(1.0, |(_, far)| far) * 0.8,
         };
+        // Its way to the prey: the route when there is one; else to the closest spot it can reach on
+        // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
         let field = fields.0.get(&room.key).map(|(.., field)| field);
-        let walk_to = |input: &mut PlayerInput, goal: Vec2| steer(map, field, pos.0, goal, input);
-        // No route on foot to its prey (a roof, a walled-off yard) for a while, out of reach: it
-        // climbs, a step at a time, up onto the higher ground nearer the prey (`climb_spot`). With a
-        // route it walks it, however long that takes: it never climbs to get round a stall.
-        let routed = field.is_some_and(|field| map.routed(field, pos.0));
-        if let Some((spot, until)) = mob.climbing {
-            let next = pos.0 + (spot - pos.0).normalize_or_zero() * (CLIMB_SPEED * TICK_DT).min(pos.0.distance(spot));
-            if pos.0.distance(spot) < 0.25 || now >= until || !map.line_open(pos.0, next) {
-                mob.climbing = None;
-            } else {
-                input.move_to = None;
-                input.walk = Vec2::ZERO;
-                deeds.0.push(Deed::ClimbStep { entity, to: next });
-                continue;
-            }
+        let act = mob.pursuit.act(map, field, pos.0, target, now);
+        if let Act::Climb(next) = act {
+            input.move_to = None;
+            input.walk = Vec2::ZERO;
+            deeds.0.push(Deed::ClimbStep { entity, to: next });
+            continue;
         }
-        if routed {
-            mob.unrouted_since = None;
-        } else {
-            let since = *mob.unrouted_since.get_or_insert(now);
-            if now >= since + CLIMB_AFTER_TICKS && dist > reach {
-                if let Some(spot) = climb_spot(map, pos.0, target) {
-                    mob.climbing = Some((spot, now + CLIMB_GIVE_UP_TICKS));
-                    mob.unrouted_since = None;
-                }
-            }
-        }
+        let way = match act {
+            Act::Walk(dir) => dir,
+            _ => Vec2::ZERO,
+        };
+        let walk_to = |input: &mut PlayerInput, _goal: Vec2| {
+            input.move_to = None;
+            input.walk = way;
+        };
         // Close in from its own side of the prey.
         let flanked = target + Vec2::from_angle(mob.flank) * (reach * 0.5).min(1.2);
         match mob_def.brain {
@@ -292,6 +250,10 @@ pub(super) fn think(
                 }
             }
             Brain::Kite { .. } => walk_to(&mut input, target),
+        }
+        // Winding up or striking: it stands its ground.
+        if input.fire {
+            input.walk = Vec2::ZERO;
         }
         for (i, trick) in mob_def.tricks.iter().enumerate() {
             if now < mob.ready_at.get(i).copied().unwrap_or(0) {

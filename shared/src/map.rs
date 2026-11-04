@@ -1126,6 +1126,127 @@ impl Map {
         self.line_blocker(a, b).is_none()
     }
 
+    /// Pure pursuit along the route: the walk's direction toward a point `PURSUIT_LOOKAHEAD` meters
+    /// ahead of where the walker is on the A* path to `goal` (its tiles' stands). The point moves
+    /// smoothly with the walker, so the direction never flips between two targets. `None` if there's
+    /// no path.
+    pub fn pursue_dir(&self, pos: Vec2, goal: Vec2, hint: &mut (IVec2, usize)) -> Option<Vec2> {
+        let start = self.walk_start(pos)?;
+        let path = self.cached_path(start, Map::tile_of(goal))?;
+        let pts: Vec<Vec2> = path.iter().map(|t| self.stand(*t)).collect();
+        if pts.len() < 2 {
+            return Some((goal - pos).normalize_or_zero());
+        }
+        // The closest point on the path, and how far along it that is. Near the segment it was on
+        // last time first: where two segments meet at a corner, both can be about as close, and
+        // taking whichever is nearer each tick would flip the aim between them.
+        let closest = |range: std::ops::Range<usize>| {
+            range.fold((f32::MAX, 0usize, 0.0f32), |best, i| {
+                let (a, b) = (pts[i], pts[i + 1]);
+                let ab = b - a;
+                let t = ((pos - a).dot(ab) / ab.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                let d = (a + ab * t).distance_squared(pos);
+                if d < best.0 { (d, i, t) } else { best }
+            })
+        };
+        if hint.0 != start {
+            *hint = (start, 0);
+        }
+        let near = (hint.1.saturating_sub(2))..(hint.1 + 4).min(pts.len() - 1);
+        let nearest = closest(near);
+        let (_, best_seg, best_t) = if nearest.0 > PURSUIT_LOST * PURSUIT_LOST { closest(0..pts.len() - 1) } else { nearest };
+        hint.1 = best_seg;
+        // The point `left` meters on along the path from the closest point.
+        let ahead = |left: f32| {
+            let (mut left, mut seg, mut t) = (left, best_seg, best_t);
+            while seg < pts.len() - 1 {
+                let (a, b) = (pts[seg], pts[seg + 1]);
+                let start = a.lerp(b, t);
+                let remaining = start.distance(b);
+                if left <= remaining {
+                    return start.lerp(b, left / remaining.max(1e-6));
+                }
+                left -= remaining;
+                seg += 1;
+                t = 0.0;
+            }
+            *pts.last().unwrap_or(&pos)
+        };
+        // As far ahead as the straight line there is clear (a corner shortens the aim, never walks
+        // the walker into it), else toward the next stand.
+        for left in [PURSUIT_LOOKAHEAD, PURSUIT_LOOKAHEAD / 2.0, PURSUIT_LOOKAHEAD / 4.0] {
+            let target = ahead(left);
+            let dir = (target - pos).normalize_or_zero();
+            if self.walks_between(pos, target, 0.05) && self.step_taken(pos, dir, PURSUIT_STEP) >= 0.25 * PURSUIT_STEP {
+                return Some(dir);
+            }
+        }
+        // Blocked that way (against a wall, a corner): the nearest way round it that's clear.
+        let base = (pts.get(best_seg + 1).copied().unwrap_or(goal) - pos).normalize_or_zero();
+        // The one of those that gets furthest (a sliver along a wall gets a body nowhere).
+        let furthest = (0..8)
+            .flat_map(|k| [k, -k])
+            .map(|k| Vec2::from_angle(k as f32 * std::f32::consts::FRAC_PI_8).rotate(base))
+            .map(|d| (self.step_taken(pos, d, PURSUIT_STEP), d))
+            .filter(|(progress, _)| *progress > 1e-9)
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        Some(furthest.map_or(base, |(_, d)| d))
+    }
+
+    /// Whether a walker at `pos` moving along `dir` for `step` meters gets anywhere: straight, or
+    /// sliding along one axis (`sim::walk_step`, as the sim takes it).
+    pub fn step_clear(&self, pos: Vec2, dir: Vec2, step: f32) -> bool {
+        self.step_taken(pos, dir, step) > 1e-9
+    }
+
+    /// How far a walker moving along `dir` for `step` gets: the first of the straight step and its
+    /// axis slides that's clear, as `sim::walk_step` takes it (0 if none is).
+    pub fn step_taken(&self, pos: Vec2, dir: Vec2, step: f32) -> f32 {
+        let walk = dir * step;
+        let feet = self.height_at(pos);
+        [walk, walk.with_y(0.0), walk.with_x(0.0)].into_iter().find(|s| s.length_squared() > 1e-9 && self.line_walkable_at(pos, pos + *s, feet)).map_or(0.0, |s| s.length())
+    }
+
+    /// The walkable tile a walker at `pos` walks from: its own, or the nearest walkable one beside it
+    /// when it's pushed into a tile it can't stand on (a wall's corner it slid into).
+    fn walk_start(&self, pos: Vec2) -> Option<IVec2> {
+        let here = Map::tile_of(pos);
+        if self.walkable(here) {
+            return Some(here);
+        }
+        // Shallow water is waded, not walked (no route runs through it), so a body can be in it with
+        // no walkable tile beside it: the nearest walkable tile a few out.
+        (1..=8)
+            .flat_map(|r| (-r..=r).flat_map(move |dy| (-r..=r).map(move |dx| here + IVec2::new(dx, dy))))
+            .filter(|t| self.walkable(*t))
+            .min_by(|a, b| Map::center(*a).distance_squared(pos).total_cmp(&Map::center(*b).distance_squared(pos)))
+    }
+
+    /// The walkable spot nearest `prey` that a walker at `from` can get to on foot: where it walks to
+    /// when there's no route to the prey itself (a roof, a walled-off yard), and climbs from. `None`
+    /// if it can't get anywhere.
+    pub fn closest_on_foot(&self, from: Vec2, prey: Vec2) -> Option<Vec2> {
+        let start = self.walk_start(from)?;
+        let start_i = self.index(start)?;
+        let mut seen = vec![false; self.tiles.len()];
+        seen[start_i] = true;
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut best: Option<(f32, IVec2)> = None;
+        while let Some(at) = queue.pop_front() {
+            let d = Map::center(at).distance_squared(prey);
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, at));
+            }
+            for (next, _) in self.steps(at) {
+                if let Some(j) = self.index(next).filter(|&j| !seen[j]) {
+                    seen[j] = true;
+                    queue.push_back(next);
+                }
+            }
+        }
+        best.map(|(_, t)| self.stand(t))
+    }
+
     /// How a walker steers toward `goal` on its way (a monster's `brain::steer`): straight at it on a
     /// clear line (`move_to`), else one route step at a time down `field` (the walk's direction:
     /// `walk`), or to the next route tile itself (`move_to`) where a step toward it would be
@@ -1135,6 +1256,9 @@ impl Map {
         // only way a monster moves, so the route and the walk never disagree about where it is.
         if self.walks_between(pos, goal, 0.5) {
             return (None, (goal - pos).normalize_or_zero());
+        }
+        if let Some(dir) = self.pursue_dir(pos, goal, &mut (IVec2::ZERO, 0)) {
+            return (None, dir);
         }
         let Some(field) = field else { return (None, Vec2::ZERO) };
         let here_tile = Map::tile_of(pos);
@@ -1229,6 +1353,84 @@ impl Map {
             }
         }
         best.or_else(|| Some(self.stand(Map::tile_of(pos))))
+    }
+}
+
+/// How long a monster climbing can keep at it, how fast it climbs (meters a second), and how close
+/// it must come to the prey to stop.
+pub const CLIMB_GIVE_UP_TICKS: u32 = 10 * crate::config::TICK_HZ as u32;
+pub const CLIMB_SPEED: f32 = 2.2;
+const PURSUIT_REACH: f32 = 1.0;
+/// How far ahead on its route a walker aims (meters).
+const PURSUIT_LOOKAHEAD: f32 = 0.8;
+/// A walker's step (`SPEED * TICK_DT` for a monster): what its aim must be able to take.
+const PURSUIT_STEP: f32 = 0.1;
+/// How far (meters) off the route a walker can be and still be on it (`pursue`).
+const PURSUIT_LOST: f32 = 1.0;
+
+/// What a monster does this tick to get at a prey it may not be able to walk to (see `Pursuit::act`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    /// Walk this way (a unit direction).
+    Walk(Vec2),
+    /// Climb a step to this point (no walls in the way: it's going up the side of something).
+    Climb(Vec2),
+    Idle,
+}
+
+/// A monster's pursuit of its prey: it walks the route when there is one (`Route`). When there is
+/// none on foot, it walks to the closest spot it can reach on foot (`closest_on_foot`) and, once
+/// there, climbs straight at the prey (`Climb`) until it's in reach or gives up.
+#[derive(Default)]
+pub struct Pursuit {
+    /// Where it's walking to when there's no route, and the field toward that spot.
+    approach: Option<(Vec2, FlowField)>,
+    /// A climb under way: when it gives up on it.
+    climbing: Option<u32>,
+    /// Which segment of its route it was on last (`Map::pursue_dir`).
+    hint: (IVec2, usize),
+}
+
+impl Pursuit {
+    /// What it does this tick: `field` is its room's flow field toward its prey.
+    pub fn act(&mut self, map: &Map, field: Option<&FlowField>, pos: Vec2, prey: Vec2, now: u32) -> Act {
+        let routed = field.is_some_and(|field| map.routed(field, pos));
+        if routed {
+            self.approach = None;
+            self.climbing = None;
+            return match map.pursue_dir(pos, prey, &mut self.hint).or_else(|| field.and_then(|f| map.steer(Some(f), pos, prey).1.try_normalize())) {
+                Some(dir) => Act::Walk(dir),
+                None => Act::Idle,
+            };
+        }
+        let climb = |pos: Vec2| {
+            let to = prey - pos;
+            let dist = to.length();
+            Act::Climb(pos + to / dist.max(1e-6) * (CLIMB_SPEED * crate::config::TICK_DT).min(dist))
+        };
+        if let Some(until) = self.climbing {
+            if now < until && pos.distance(prey) > PURSUIT_REACH {
+                return climb(pos);
+            }
+            self.climbing = None;
+        }
+        if self.approach.is_none() {
+            let Some(spot) = map.closest_on_foot(pos, prey) else { return Act::Idle };
+            self.approach = Some((spot, map.flow_field([spot])));
+        }
+        let Some((spot, field)) = self.approach.as_ref() else { return Act::Idle };
+        let spot = *spot;
+        if pos.distance(spot) <= 0.6 {
+            if pos.distance(prey) <= PURSUIT_REACH {
+                return Act::Idle;
+            }
+            self.climbing = Some(now + CLIMB_GIVE_UP_TICKS);
+            return climb(pos);
+        }
+        match map.steer(Some(field), pos, spot).1 {
+            walk if walk != Vec2::ZERO => Act::Walk(walk),
+            _ => Act::Idle,
+        }
     }
 }
 
