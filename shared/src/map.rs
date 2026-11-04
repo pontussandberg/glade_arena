@@ -1071,10 +1071,17 @@ impl Map {
             if d > dist[i] {
                 continue;
             }
+            // Walkers step *toward* the sources, so the search goes backwards along each step:
+            // a tile's distance is its best step onward, which a one-way step (up a slope that's
+            // too steep to climb back down, say) doesn't give the tile it's taken from.
             let here = self.tile_at(i);
-            for (next, step) in self.steps(here) {
-                let j = self.index(next).expect("walkable tiles are on the grid");
-                let nd = d + step;
+            for step in STEPS {
+                let prev = here - step;
+                let Some(j) = self.index(prev).filter(|_| self.walkable(prev)) else { continue };
+                if !self.steps(prev).any(|(next, _)| next == here) {
+                    continue;
+                }
+                let nd = d + if step.x != 0 && step.y != 0 { 14 } else { 10 };
                 if nd < dist[j] {
                     dist[j] = nd;
                     open.push(Reverse((nd, j)));
@@ -1616,6 +1623,61 @@ mod tests {
                 println!("{row}");
             }
             println!();
+        }
+    }
+
+    /// Monsters walk the way the server's do (`brain::think` picks where, `sim::step_player` walks
+    /// it): straight at their prey when a line's clear, else down the prey's flow field. Random
+    /// walks from one open tile to another, on every map: how many reach the prey within reach
+    /// in time, how many have no route at all, how many get stuck on the way.
+    /// Run: `cargo test -p arena-shared mob_reach_report -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn mob_reach_report() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f32 / (1u64 << 53) as f32
+        };
+        let (walks, ticks, reach, speed) = (400, 32 * 60, 1.2f32, 3.2f32);
+        for id in MapId::ALL {
+            let m = id.map();
+            let open: Vec<Vec2> = m.tiles().filter(|(t, _)| m.walkable(*t)).map(|(t, _)| Map::center(t)).collect();
+            let (mut reached, mut no_route, mut stuck, mut took) = (0, 0, 0, 0u32);
+            for _ in 0..walks {
+                let start = open[(rnd() * open.len() as f32) as usize];
+                let prey = open[(rnd() * open.len() as f32) as usize];
+                let field = m.flow_field([prey]);
+                if m.flow_distance(&field, start).is_none() {
+                    no_route += 1;
+                    continue;
+                }
+                let mut pos = start;
+                let mut done = false;
+                for t in 0..ticks {
+                    if pos.distance(prey) <= reach && m.shot_clear((pos, m.height_at(pos)), (prey, m.height_at(prey))) {
+                        reached += 1;
+                        took += t;
+                        done = true;
+                        break;
+                    }
+                    let goal = if m.line_walkable(pos, prey) { Some(prey) } else { m.downhill(&field, pos) };
+                    let Some(waypoint) = goal.and_then(|goal| m.next_waypoint(pos, goal)) else { break };
+                    let to = waypoint - pos;
+                    let step = speed * crate::config::TICK_DT;
+                    pos = if to.length() <= step { waypoint } else { pos + to.normalize() * step };
+                }
+                if !done {
+                    stuck += 1;
+                }
+            }
+            let routed = walks - no_route;
+            println!(
+                "{id:?}: {reached}/{routed} reached (avg {:.1}s), {stuck} stuck, {no_route} of {walks} with no route",
+                took as f32 / reached.max(1) as f32 / crate::config::TICK_HZ as f32
+            );
         }
     }
 }

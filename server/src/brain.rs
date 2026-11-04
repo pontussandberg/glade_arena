@@ -56,6 +56,31 @@ pub(crate) struct Mob {
     /// A kiter backs off until the first tick, and may again from the second: in short bursts,
     /// standing its ground in between, so it can be caught.
     retreat: (u32, u32),
+    /// Where it last got somewhere from, and when (`CLIMB_AFTER_TICKS` without moving on, it climbs).
+    progress: (Vec2, u32),
+}
+
+/// How far (meters) a monster has to get from where it was to count as having got somewhere, and
+/// how long it may get nowhere before it climbs: onto higher ground nearer its prey (`climb_spot`).
+const STUCK_MOVE: f32 = 0.6;
+const CLIMB_AFTER_TICKS: u32 = 3 * TICK_HZ as u32;
+/// How far (tiles) a climbing monster looks for higher ground, and how much higher (meters).
+const CLIMB_REACH_TILES: i32 = 6;
+const CLIMB_RISE: f32 = 0.5;
+
+/// The nearest standing spot within `CLIMB_REACH_TILES` on higher ground than `from`, and nearer
+/// `prey` by a good way: where a monster that can't get to its prey climbs to (a roof, a terrace).
+fn climb_spot(map: &Map, from: Vec2, prey: Vec2) -> Option<Vec2> {
+    let here = Map::tile_of(from);
+    let rise = map.height_at(from) + CLIMB_RISE;
+    let nearer = from.distance(prey) - 1.0;
+    let r = CLIMB_REACH_TILES;
+    (-r..=r)
+        .flat_map(|dy| (-r..=r).map(move |dx| here + IVec2::new(dx, dy)))
+        .filter(|t| map.walkable(*t))
+        .map(|t| map.stand(t))
+        .filter(|p| map.height_at(*p) > rise && p.distance(prey) < nearer)
+        .min_by(|a, b| a.distance_squared(from).total_cmp(&b.distance_squared(from)))
 }
 
 impl Mob {
@@ -64,7 +89,7 @@ impl Mob {
         let tricks = def.map_or(&[][..], |m| &m.tricks[..]);
         // Each trick's first go comes a while in, not all at once.
         let ready_at = tricks.iter().map(|trick| now + trick_every(trick).map_or(0, |every| fastrand::u32(every / 3..=every))).collect();
-        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0) }
+        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), progress: (Vec2::ZERO, 0) }
     }
 }
 
@@ -121,6 +146,8 @@ pub(crate) enum Deed {
     Mortar { by: By, from: Vec2, at: Vec2, radius: f32, damage: i32, fuse: u32, shell: Shell },
     /// Gone from `from`, there at `to`, leaving `leaves` damage behind (`Trick::Blink`).
     Blink { by: By, entity: Entity, from: Vec2, to: Vec2, leaves: i32 },
+    /// Wedged or cut off from its prey: up onto higher ground at `to` (`climb_spot`).
+    Climb { room: InRoom, entity: Entity, from: Vec2, to: Vec2 },
 }
 
 /// Server-only: deeds to do this tick.
@@ -194,6 +221,16 @@ pub(super) fn think(
             Some(shot) => shot.edge_reach() * 0.85,
             None => def.attack.hit_span(false).map_or(1.0, |(_, far)| far) * 0.8,
         };
+        // Getting nowhere toward a prey it isn't in reach of for a while (wedged against a wall,
+        // or no way round at all): it climbs up onto higher ground nearer the prey, if there is any.
+        if pos.0.distance(mob.progress.0) > STUCK_MOVE {
+            mob.progress = (pos.0, now);
+        } else if now >= mob.progress.1 + CLIMB_AFTER_TICKS && dist > reach {
+            mob.progress = (pos.0, now);
+            if let Some(to) = climb_spot(map, pos.0, target) {
+                deeds.0.push(Deed::Climb { room: *room, entity, from: pos.0, to });
+            }
+        }
         let walk_to = |goal: Vec2| -> Option<Vec2> {
             if map.line_walkable(pos.0, goal) {
                 return Some(goal);
@@ -396,6 +433,10 @@ pub(super) fn do_deeds(
                     let left = Delayed { by, at: from, radius: BLINK_LEAVES_RADIUS, damage: leaves, chill: Chill::default(), fire_at: now + BLINK_LEAVES_FUSE, look: FxKind::Blast(FxColor::Void) };
                     arm(&mut commands, &mut pending, now, left, FxKind::Warn(FxColor::Void));
                 }
+            }
+            Deed::Climb { room, entity, from, to } => {
+                commands.entity(entity).insert(Pos(to));
+                spawn_fx(&mut commands, room, Fx::between(FxKind::Blink, from, to, 1.0, now, 12));
             }
             Deed::Shots { side, shots, might } => {
                 for shot in shots {
