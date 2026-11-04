@@ -625,12 +625,28 @@ impl Map {
     /// Which of the steps from each tile (`STEPS`) the ground and what stands on it let a walker
     /// take, from where it stands on the one to where it stands on the next (`stand`,
     /// `line_walkable`), a bit each: the same every time, so worked out once (`finished`).
+    /// Whether a walker can go from `a` to `b` the way the sim walks it: a step at a time, each
+    /// checked as `line_walkable_at`, so a steep rise between two level stands counts (the
+    /// endpoints alone don't show it).
+    fn walks_between(&self, a: Vec2, b: Vec2, step: f32) -> bool {
+        let n = ((b - a).length() / step).ceil().max(1.0) as i32;
+        let mut prev = a;
+        (1..=n).all(|k| {
+            let next = a.lerp(b, k as f32 / n as f32);
+            let ok = self.line_walkable_at(prev, next, self.height_at(prev));
+            prev = next;
+            ok
+        })
+    }
+
     fn work_out_steps(&mut self) {
         self.open_steps = (0..self.tiles.len())
             .map(|i| {
                 let t = self.tile_at(i);
                 let here = self.stand(t);
-                STEPS.iter().enumerate().filter(|(_, d)| self.line_walkable(here, self.stand(t + **d))).fold(0, |open, (k, _)| open | 1 << k)
+                // As the sim walks a step (`line_walkable_at`, its edge too: a body's corners off a
+                // rise), so the route never leads over an edge the walker can't take.
+                STEPS.iter().enumerate().filter(|(_, d)| self.walks_between(here, self.stand(t + **d), 0.1)).fold(0, |open, (k, _)| open | 1 << k)
             })
             .collect();
     }
@@ -1095,6 +1111,100 @@ impl Map {
     #[cfg(test)]
     pub fn flow_distance(&self, field: &FlowField, p: Vec2) -> Option<u32> {
         self.index(Map::tile_of(p)).map(|i| field.dist[i]).filter(|d| *d != u32::MAX)
+    }
+
+    /// Whether a walker at `pos` has a route on foot to the field's sources (no jumping).
+    pub fn routed(&self, field: &FlowField, pos: Vec2) -> bool {
+        // Its tile or one beside it: a body pushed a little into a wall's tile (out of the field) still has one.
+        let here = Map::tile_of(pos);
+        (-1..=1).any(|dy| (-1..=1).any(|dx| self.index(here + IVec2::new(dx, dy)).is_some_and(|i| field.dist[i] != u32::MAX)))
+    }
+
+    /// Whether nothing blocks a straight line from `a` to `b` on the tiles, however steep the ground
+    /// rises (a climb's steps: `line_walkable` is for walking, which won't go up a steep rise).
+    pub fn line_open(&self, a: Vec2, b: Vec2) -> bool {
+        self.line_blocker(a, b).is_none()
+    }
+
+    /// How a walker steers toward `goal` on its way (a monster's `brain::steer`): straight at it on a
+    /// clear line (`move_to`), else one route step at a time down `field` (the walk's direction:
+    /// `walk`), or to the next route tile itself (`move_to`) where a step toward it would be
+    /// blocked on both axes.
+    pub fn steer(&self, field: Option<&FlowField>, pos: Vec2, goal: Vec2) -> (Option<Vec2>, Vec2) {
+        // Straight at it when the whole way is walkable (checked as the sim walks it). Walking is the
+        // only way a monster moves, so the route and the walk never disagree about where it is.
+        if self.walks_between(pos, goal, 0.5) {
+            return (None, (goal - pos).normalize_or_zero());
+        }
+        let Some(field) = field else { return (None, Vec2::ZERO) };
+        let here_tile = Map::tile_of(pos);
+        let Some(here_dist) = self.index(here_tile).map(|i| field.dist[i]).filter(|d| *d != u32::MAX) else {
+            // Off the route (pushed into a tile the field doesn't cover): back onto the nearest tile that has one.
+            let back = STEPS
+                .iter()
+                .filter_map(|d| self.index(here_tile + *d).map(|i| (field.dist[i], here_tile + *d)))
+                .filter(|(nd, _)| *nd != u32::MAX)
+                .min_by_key(|(nd, _)| *nd);
+            return match back {
+                Some((_, t)) => (None, (self.stand(t) - pos).normalize_or_zero()),
+                None => (None, Vec2::ZERO),
+            };
+        };
+        // Down the route, always: the neighbouring tile nearest the prey that it can walk to from
+        // here. Each step is to a strictly nearer tile, so it can't walk back and forth between two.
+        // The route from this tile (the field's steps, nothing of where in it the walker is), a few
+        // tiles on: the farthest of its stands the walker can walk straight to is the target. The
+        // route is the same from each tile whatever the walker's spot, so it can't flip back and forth.
+        let next = STEPS
+            .iter()
+            .filter_map(|d| {
+                let t = here_tile + *d;
+                let nd = self.index(t).map(|i| field.dist[i])?;
+                let p = self.stand(t);
+                (nd < here_dist && self.walks_between(pos, p, 0.1)).then_some(((nd, pos.distance_squared(p).to_bits()), p))
+            })
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, p)| p);
+        // Nothing nearer it can walk to yet (off the centre of its tile, a wall just beside): to the
+        // centre of its own tile first.
+        let target = next.unwrap_or_else(|| self.stand(here_tile));
+        let dir = (target - pos).normalize_or_zero();
+        // A slide along one axis only counts if it actually moves (a zero step is always "clear").
+        // Walked as the sim walks it (`sim::move_player`: `line_walkable_at` with the feet's height), so
+        // a body already inside something's nav radius can still step out of it.
+        let probe = dir * 0.1;
+        let feet = self.height_at(pos);
+        if next.is_some() || [probe, probe.with_y(0.0), probe.with_x(0.0)].into_iter().any(|s| s.length_squared() > 1e-6 && self.line_walkable_at(pos, pos + s, feet)) {
+            return (None, dir);
+        }
+        // Wedged (inside something's nav radius, every way toward the route shut): a way out, the
+        // clear step (of 16 directions) that ends nearest the route, walked in that direction.
+        let escape = (0..16)
+            .map(|k| Vec2::from_angle(std::f32::consts::TAU * k as f32 / 16.0))
+            .filter(|d| self.line_walkable_at(pos, pos + *d * 0.1, feet))
+            .min_by(|a, b| (pos + *a * 0.1).distance_squared(target).total_cmp(&(pos + *b * 0.1).distance_squared(target)));
+        match escape {
+            Some(d) => (None, d),
+            None => (None, Vec2::ZERO),
+        }
+    }
+
+    /// The stand of the next tile down the field from `pos`: the one step a walker takes next on
+    /// its route, however the walls bend round it. `None` if there's no way.
+    pub fn next_step(&self, field: &FlowField, pos: Vec2) -> Option<Vec2> {
+        let at = Map::tile_of(pos);
+        let here = self.index(at).map(|i| field.dist[i])?;
+        if here == u32::MAX {
+            return None;
+        }
+        if here == 0 {
+            return Some(self.stand(at));
+        }
+        self.steps(at)
+            .filter_map(|(t, _)| self.index(t).map(|i| (field.dist[i], t)))
+            .min_by_key(|(d, _)| *d)
+            .filter(|(d, _)| *d < here)
+            .map(|(_, t)| self.stand(t))
     }
 
     /// Where a walker at `pos` heads to get nearer the field's sources: the farthest tile's stand
@@ -1625,59 +1735,8 @@ mod tests {
             println!();
         }
     }
-
-    /// Monsters walk the way the server's do (`brain::think` picks where, `sim::step_player` walks
-    /// it): straight at their prey when a line's clear, else down the prey's flow field. Random
-    /// walks from one open tile to another, on every map: how many reach the prey within reach
-    /// in time, how many have no route at all, how many get stuck on the way.
-    /// Run: `cargo test -p arena-shared mob_reach_report -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn mob_reach_report() {
-        let mut seed = 0x2545_F491_4F6C_DD1Du64;
-        let mut rnd = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed >> 11) as f32 / (1u64 << 53) as f32
-        };
-        let (walks, ticks, reach, speed) = (400, 32 * 60, 1.2f32, 3.2f32);
-        for id in MapId::ALL {
-            let m = id.map();
-            let open: Vec<Vec2> = m.tiles().filter(|(t, _)| m.walkable(*t)).map(|(t, _)| Map::center(t)).collect();
-            let (mut reached, mut no_route, mut stuck, mut took) = (0, 0, 0, 0u32);
-            for _ in 0..walks {
-                let start = open[(rnd() * open.len() as f32) as usize];
-                let prey = open[(rnd() * open.len() as f32) as usize];
-                let field = m.flow_field([prey]);
-                if m.flow_distance(&field, start).is_none() {
-                    no_route += 1;
-                    continue;
-                }
-                let mut pos = start;
-                let mut done = false;
-                for t in 0..ticks {
-                    if pos.distance(prey) <= reach && m.shot_clear((pos, m.height_at(pos)), (prey, m.height_at(prey))) {
-                        reached += 1;
-                        took += t;
-                        done = true;
-                        break;
-                    }
-                    let goal = if m.line_walkable(pos, prey) { Some(prey) } else { m.downhill(&field, pos) };
-                    let Some(waypoint) = goal.and_then(|goal| m.next_waypoint(pos, goal)) else { break };
-                    let to = waypoint - pos;
-                    let step = speed * crate::config::TICK_DT;
-                    pos = if to.length() <= step { waypoint } else { pos + to.normalize() * step };
-                }
-                if !done {
-                    stuck += 1;
-                }
-            }
-            let routed = walks - no_route;
-            println!(
-                "{id:?}: {reached}/{routed} reached (avg {:.1}s), {stuck} stuck, {no_route} of {walks} with no route",
-                took as f32 / reached.max(1) as f32 / crate::config::TICK_HZ as f32
-            );
-        }
-    }
 }
+
+/// The mob walk audit: every walk against the rule the monsters are held to (see the file).
+#[cfg(test)]
+mod mob_audit;
