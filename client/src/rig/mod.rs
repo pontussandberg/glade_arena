@@ -702,7 +702,7 @@ fn pose_rigs(
             let at = match flying {
                 Some(flying) => {
                     // What it hangs from: the fighter, its weapon arm and elbow (see `add_rigs`).
-                    let elbow = Transform::from_translation(placed.translation.with_y(0.0))
+                    let elbow = throw::lifted(&placed, &posed)
                         * posed.body
                         * Transform::from_translation(RIG_SHOULDER).with_rotation(posed.arms[0])
                         * Transform::from_translation(moves.elbow_at).with_rotation(posed.elbows[0]);

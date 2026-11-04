@@ -74,7 +74,15 @@ pub(crate) struct HeldAt {
 /// Where a fighter's held weapon is in the world (its grip, the weapon along +Y), the fighter
 /// placed at `placed` and posed `posed`: just where its parts draw it (`HeldAt::at`).
 pub(crate) fn held_in_world(placed: &Transform, posed: &Posed) -> Transform {
-    Transform::from_translation(placed.translation.with_y(0.0)) * posed.held_on_body
+    lifted(placed, posed) * posed.held_on_body
+}
+
+/// Where a fighter's posed body sits in the world: `placed` (the ground it stands on, and its
+/// bob, lift it up off the ground) over `posed.body`, which the held weapon's pose already carries
+/// (so only the lift beyond that goes on). Without the lift a fighter on raised ground (a
+/// terrace, a roof) had its weapon drawn at its feet.
+pub(crate) fn lifted(placed: &Transform, posed: &Posed) -> Transform {
+    Transform::from_translation(placed.translation.with_y(0.0) + Vec3::Y * (placed.translation.y - posed.body.translation.y))
 }
 
 /// How long (ticks past a throw, and its `HeldAt::drive`) each side of a hand-off (`HeldAt`)
