@@ -115,6 +115,18 @@ pub fn projectile_end(map: &Map, projectile: &Projectile, tick: u32) -> ShotEnd 
     map.shot_end(a, b).unwrap_or_else(|| ShotEnd { at: b.0, height: map.surface_under(b.0, b.1), wall: None })
 }
 
+/// When (a fractional tick) and where a projectile spent at `tick` met the map on its way there
+/// from the tick before (`Map::shot_end`); `None` for one spent in the air at its range. Its
+/// flight ends there: what lies on past it wasn't flown.
+pub fn projectile_met_map(map: &Map, projectile: &Projectile, tick: u32) -> Option<(f32, ShotEnd)> {
+    let before = tick as f32 - 1.0;
+    let a = (projectile_pos(projectile, before), projectile_height(projectile, before));
+    let b = (projectile_pos(projectile, tick as f32), projectile_height(projectile, tick as f32));
+    let end = map.shot_end(a, b)?;
+    let along = (end.at.distance(a.0) / a.0.distance(b.0).max(1e-6)).clamp(0.0, 1.0);
+    Some((before + along, end))
+}
+
 /// Whether a projectile hits a body at `player_pos` whose feet are `feet` over the gameplay
 /// plane (the ground there, and a jump), `size` big (`ClassDef::hit_size`), judged along
 /// everything it flew from tick `from` to

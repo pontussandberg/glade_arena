@@ -120,7 +120,11 @@ pub(super) fn resolve_projectile_hits(
         let impaler = holders.iter().find(|(id, _)| id.0 == projectile.owner).map_or(0, |(_, satchel)| satchel.level(Item::Impaler));
         let through_at_most = if projectile.ability.is_none() && impaler > 0 { arena_shared::items::impaler(impaler) } else { 0 };
         let mut through: Vec<PeerId> = pierced.as_ref().map_or_else(Vec::new, |p| p.0.clone());
-        let flew = (judged.as_ref().map_or(projectile.spawn_tick as f32 - 1.0, |j| j.0 as f32), now.0 as f32);
+        // One the map ended flew no further than where it met it, and strikes no one the thing it
+        // met stands between (a body close behind a thin wall is within a shot's width of its face).
+        let map = lobby.map(room);
+        let met_map = if ending { sim::projectile_met_map(map, projectile, now.0) } else { None };
+        let flew = (judged.as_ref().map_or(projectile.spawn_tick as f32 - 1.0, |j| j.0 as f32), met_map.map_or(now.0 as f32, |(at, _)| at));
         match judged.as_mut() {
             Some(judged) => judged.0 = now.0,
             None => {
@@ -140,7 +144,12 @@ pub(super) fn resolve_projectile_hits(
                 {
                     return None;
                 }
-                sim::projectile_hits(projectile, flew, (target_pos.0, motion.height, target_class.def().hit_size(elite))).map(|met_at| (target, met_at))
+                let size = target_class.def().hit_size(elite);
+                let middle = (target_pos.0, motion.height + arena_shared::config::BODY_HEIGHT * size / 2.0);
+                if met_map.is_some_and(|(_, end)| map.shot_meets((end.at, end.height), middle)) {
+                    return None;
+                }
+                sim::projectile_hits(projectile, flew, (target_pos.0, motion.height, size)).map(|met_at| (target, met_at))
             })
             .collect();
         struck.sort_by(|a, b| a.1.total_cmp(&b.1));

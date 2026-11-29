@@ -458,6 +458,22 @@ mod tests {
         assert!(projectile_expired(map(), Map::center(lone_ruin()), &proj, 6), "hit a wall");
     }
 
+    #[test]
+    fn a_shot_ended_by_a_wall_flew_no_further_and_the_wall_stands_before_who_is_behind_it() {
+        let class = ClassId::all().find(|c| matches!(c.def().attack.kind, AttackKind::Projectile { .. })).unwrap();
+        let wall = Map::center(lone_ruin());
+        let proj = Projectile { owner: PeerId::Netcode(1), class, origin: wall - Vec2::X * 1.5, dir: Vec2::X, spawn_tick: 5, ability: None, crit: false, extra: false, climb: 0.0, lift: 0.0 };
+        let spent = (5..40).find(|&t| projectile_expired(map(), projectile_pos(&proj, t as f32), &proj, t)).expect("it meets the wall");
+        let (met, end) = projectile_met_map(map(), &proj, spent).expect("the map ended it");
+        assert!(met > spent as f32 - 1.0 && met <= spent as f32, "met on its last tick's way: {met} of {spent}");
+        assert!(end.at.x < wall.x, "short of the wall's middle: {end:?}");
+        assert!(projectile_pos(&proj, met).distance(end.at) < 0.05, "the tick it met it at is where it met it");
+        // A body's middle either side of the wall, from where the shot ended.
+        let middle = |x: f32| (wall + Vec2::X * x, BODY_HEIGHT / 2.0);
+        assert!(map().shot_meets((end.at, end.height), middle(1.0)), "the wall stands before one behind it");
+        assert!(!map().shot_meets((end.at, end.height), middle(-1.0)), "and not before one in front");
+    }
+
     /// A ruined wall on its own across x: open ground either side of it.
     fn lone_ruin() -> IVec2 {
         map().tiles().map(|(t, _)| t).find(|&t| map().ruin_at(t).is_some() && [t - IVec2::X * 2, t - IVec2::X, t + IVec2::X, t + IVec2::X * 2].iter().all(|&n| map().walkable(n))).expect("a ruin on its own")
