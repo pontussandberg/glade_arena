@@ -46,6 +46,10 @@ const START_DISTANCE: f32 = 4.4;
 const START_PITCH: f32 = 0.1;
 const FOV: f32 = 1.05;
 const WALL_MARGIN: f32 = 0.45;
+/// How close (meters) the camera comes to where it looks when something behind you leaves no
+/// more room: closer than the wheel zooms in, which is as near as you'd choose to be, so that it
+/// stays this side of a wall at your back and never looks from inside or beyond it.
+const CRAMPED_DISTANCE: f32 = 0.2;
 /// How many times the camera halves its search for the nearest thing hiding where it looks.
 const HIDDEN_HALVINGS: u32 = 10;
 /// How far the camera keeps above the ground under it (meters), backing in toward you off a
@@ -555,7 +559,7 @@ fn follow_camera(
             let mid = (clear + blocked) / 2.0;
             if hidden(mid) { blocked = mid } else { clear = mid }
         }
-        distance = (clear - WALL_MARGIN).max(DISTANCE_RANGE.0);
+        distance = (clear - WALL_MARGIN).max(CRAMPED_DISTANCE);
     }
     // Nor into the ground: back from where it looks, the first step down into a hillside stops
     // it short.
@@ -563,7 +567,7 @@ fn follow_camera(
     while back < distance {
         let eye = Orbit { distance: back, ..mode.orbit }.transform(look).translation;
         if eye.y < map.height_at(arena::to_gameplay(eye)) + GROUND_MARGIN {
-            distance = (back - step).max(DISTANCE_RANGE.0);
+            distance = (back - step).max(CRAMPED_DISTANCE);
             break;
         }
         back += step;
