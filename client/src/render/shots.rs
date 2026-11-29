@@ -351,6 +351,7 @@ pub(super) fn resolve_strikes(
     map: Res<crate::rooms::CurrentMap>,
     map_changed: Res<crate::rooms::MapChangedAt>,
     me: Query<(), With<crate::Me>>,
+    screen: Res<State<crate::rooms::Screen>>,
     mut visuals: ResMut<Visuals>,
     mut materials: ResMut<Assets<PlainMaterial>>,
     mut sounds: ResMut<crate::audio::SoundQueue>,
@@ -360,7 +361,7 @@ pub(super) fn resolve_strikes(
     }
     // We're not in the arena (out to the lobby, home, or cut off from the server): shots that go
     // then go with everything else we were shown, striking nothing we'd see.
-    let out_of_the_arena = me.is_empty();
+    let out_of_the_arena = me.is_empty() || *screen.get() != crate::rooms::Screen::InGame;
     let cleared = room.0.as_ref().is_some_and(|view| view.winner.is_some()) || time.elapsed_secs() - map_changed.0 < MAP_CLEAR_SECONDS || out_of_the_arena;
     for strike in std::mem::take(&mut strikes.0) {
         if cleared {

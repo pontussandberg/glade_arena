@@ -223,13 +223,35 @@ fn practice_is_unlisted_and_fighters_step_out_to_the_lobby() {
     g.ask(1, RoomRequest::Start);
     g.until(Duration::from_secs(10), "both fighting", |g| player::<Health>(&mut g.server, A).is_some() && player::<Health>(&mut g.server, B).is_some());
 
-    // Back to the lobby: out of the arena, still in the room.
+    // Back to the lobby with the match on: still in the room, and the fighter left standing in
+    // the arena, where it was, taking no orders.
+    let fighter_of_a = |g: &mut Group| {
+        let mut q = g.server.world_mut().query::<(Entity, &PlayerId)>();
+        q.iter(g.server.world()).filter(|(_, id)| id.0 == peer(A)).map(|(fighter, _)| fighter).collect::<Vec<_>>()
+    };
+    let fighter = fighter_of_a(&mut g);
     g.ask(0, RoomRequest::LeaveArena);
-    g.until(Duration::from_secs(5), "A out of the arena", |g| player::<Health>(&mut g.server, A).is_none());
     g.until(Duration::from_secs(5), "B sees A in the lobby", |g| {
         g.room(1).is_some_and(|r| r.members.len() == 2 && r.members.iter().filter(|m| m.in_arena).count() == 1)
     });
     assert!(g.room(0).is_some(), "A left the room");
+    assert_eq!(fighter_of_a(&mut g), fighter, "A's fighter isn't standing where A left it");
+    let stood = player::<Pos>(&mut g.server, A).unwrap();
+    let end = Instant::now() + Duration::from_millis(600);
+    while Instant::now() < end {
+        edit_input(&mut g.clients[0], |input| input.walk = Vec2::X);
+        g.update();
+    }
+    assert!(player::<Pos>(&mut g.server, A).unwrap().0.distance(stood.0) < 0.05, "a fighter left standing took an order");
+
+    // Back in: the same fighter, as it is, and theirs to walk again.
+    g.ask(0, RoomRequest::EnterArena);
+    g.until(Duration::from_secs(5), "A back in the arena", |g| g.room(1).is_some_and(|r| r.members.iter().filter(|m| m.in_arena).count() == 2));
+    assert_eq!(fighter_of_a(&mut g), fighter, "A came back as another fighter");
+    g.until(Duration::from_secs(5), "A's fighter walking again", |g| {
+        edit_input(&mut g.clients[0], |input| input.walk = Vec2::X);
+        player::<Pos>(&mut g.server, A).is_some_and(|pos| pos.0.distance(stood.0) > 0.5)
+    });
 }
 
 /// A started lobby (a quick-joined run is, from the off) can't be joined from the list: it shows

@@ -371,13 +371,15 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: 
     let size = lobby.fighting(key).max(1);
     let fighters: Vec<(Entity, Vec2, bool)> = party.iter().filter(|(_, r, ..)| **r == room).map(|(c, _, pos, _, _, dead)| (c.owner, pos.0, dead.is_some())).collect();
     let party_at: Vec<Vec2> = fighters.iter().filter(|(.., dead)| !dead).map(|(_, p, _)| *p).collect();
+    let manned: Vec<Entity> = members.iter().map(|(link, _)| *link).filter(|link| lobby.playing(*link)).collect();
     let Some(run) = lobby.run_mut(key) else { return };
     run.alive = alive;
     let wave = run.wave;
     match run.phase {
         RunPhase::Shop { until } => {
-            // Everyone in the arena ready: soon.
-            let in_arena = members.iter().filter(|(link, _)| fighters.iter().any(|(f, ..)| f == link));
+            // Everyone in the arena ready: soon. (Not one out in the lobby with a fighter left
+            // standing: they can't ready, and aren't waited for.)
+            let in_arena = members.iter().filter(|(link, _)| manned.contains(link) && fighters.iter().any(|(f, ..)| f == link));
             let all_ready = in_arena.clone().next().is_some() && in_arena.into_iter().all(|(_, id)| run.ready.contains(id));
             // Soon once everyone's ready; the shop's own time again if someone isn't any more.
             run.ready_by = match (all_ready, run.ready_by) {

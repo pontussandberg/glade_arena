@@ -48,14 +48,21 @@ impl WalkOrders {
     }
 }
 
+/// Server-only: a fighter whose player has stepped out to the room's lobby while the match is
+/// on (`RoomRequest::LeaveArena`). It stays where it stood, takes no orders, and can be struck
+/// and killed like any other; its player takes it up again as it was by coming back in.
+#[derive(Component)]
+pub(crate) struct Unmanned;
+
 /// Each client's commands change its own fighter's intent, the moment they arrive. A link only
-/// ever drives the fighter it controls; commands while it has none (still picking a class) are
-/// dropped. Moving never cancels an attack winding up: the fighter walks through it, and the
-/// walking keys never drop a click (`PlayerCommand::apply`); an attack started goes off.
+/// ever drives the fighter it controls; commands while it has none (still picking a class), or
+/// while its player is out in the lobby (`Unmanned`), are dropped. Moving never cancels an attack
+/// winding up: the fighter walks through it, and the walking keys never drop a click
+/// (`PlayerCommand::apply`); an attack started goes off.
 pub(super) fn apply_commands(
     timeline: Res<LocalTimeline>,
     mut links: Query<&mut MessageReceiver<PlayerCommand>, With<ClientOf>>,
-    mut players: Query<(&ControlledBy, &mut PlayerInput, &mut WalkOrders)>,
+    mut players: Query<(&ControlledBy, &mut PlayerInput, &mut WalkOrders), Without<Unmanned>>,
 ) {
     let now = timeline.tick().0;
     for (controlled_by, mut input, mut orders) in &mut players {

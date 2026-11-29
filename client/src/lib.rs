@@ -328,8 +328,19 @@ fn send_commands(
     mut sent: Local<Sent>,
     #[cfg(feature = "render")] mode: Option<Res<crate::camera::CameraMode>>,
     (mut sent_walks, mut sent_draws, mut sent_attacks, mut sent_jumps): (ResMut<SentWalks>, ResMut<SentDraws>, ResMut<SentAttacks>, ResMut<SentJumps>),
-    schedule: Res<WalkSchedule>,
+    (schedule, screen): (Res<WalkSchedule>, Res<State<rooms::Screen>>),
 ) {
+    // Out in the room's lobby with our fighter left standing in the match: it takes no orders
+    // there, so none are sent, and what we count as sent starts over for when we're back in
+    // (keys held then are sent again).
+    if *screen.get() != rooms::Screen::InGame && !me.is_empty() {
+        *sent = Sent::default();
+        sent_walks.0.clear();
+        sent_draws.0.clear();
+        sent_attacks.0.clear();
+        sent_jumps.0.clear();
+        return;
+    }
     let (Ok(mut sender), Ok((fighter, attack))) = (client.single_mut(), me.single()) else {
         *sent = Sent::default();
         sent_walks.0.clear();

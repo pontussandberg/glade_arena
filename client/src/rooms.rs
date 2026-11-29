@@ -328,16 +328,21 @@ fn send_class_choice(
     }
 }
 
-/// Into the arena once our fighter is there; out when it's gone: to the room's lobby, or home
-/// from practice or once we've left the room.
+/// Into the arena once our fighter is there and we're playing it; out when it's gone, or when
+/// we've stepped out to the room's lobby and left it standing (it stays in the match, and is
+/// ours again when we go back in): to the room's lobby, or home from practice or once we've
+/// left the room.
 fn enter_game(
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
     room: Res<CurrentRoom>,
+    guest: Option<Res<Me>>,
     leaving: Res<Leaving>,
     me: Query<(), (With<PlayerId>, With<crate::Me>)>,
 ) {
-    match (screen.get(), me.is_empty()) {
+    // As the room says: a fighter of ours alone doesn't tell the two apart.
+    let playing = room.0.as_ref().zip(guest).is_some_and(|(room, guest)| room.member(guest.guest_id).is_some_and(|member| member.in_arena));
+    match (screen.get(), me.is_empty() || !playing) {
         (Screen::Home | Screen::Room, false) => next.set(Screen::InGame),
         (Screen::InGame, true) => {
             let in_lobby = room.0.as_ref().is_some_and(|r| !r.practice) && !leaving.0;

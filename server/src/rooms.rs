@@ -243,6 +243,12 @@ impl Lobby {
         self.rooms.get(&room.key).map_or(MapId::default(), |r| r.map)
     }
 
+    /// Whether `link` is in the arena playing (not out in their room's lobby, their fighter
+    /// perhaps left standing).
+    pub(crate) fn playing(&self, link: Entity) -> bool {
+        self.guests.get(&link).is_some_and(|guest| guest.playing)
+    }
+
     /// `link`'s fighter, if it's in the arena.
     fn fighter(&self, link: Entity) -> Option<Entity> {
         self.guests.get(&link).and_then(|guest| guest.fighter)
@@ -785,10 +791,16 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             if lobby.rooms[&key].run.as_ref().is_some_and(|run| matches!(run.phase, RunPhase::Over { .. })) {
                 return Err("The run is over");
             }
-            // Down in a wave stays down (one life a wave): back once it's cleared.
-            let guest = lobby.guests[&link].id;
-            if lobby.rooms[&key].live_run().is_some_and(|run| run.phase == RunPhase::Fight && run.waiting.contains(&guest)) {
-                return Err("You're down: back once the wave is cleared");
+            // The fighter they left standing there, taken up again as it is (down, if it went
+            // down meanwhile).
+            if let Some(fighter) = lobby.fighter(link) {
+                ctx.commands.entity(fighter).try_remove::<crate::orders::Unmanned>();
+            } else {
+                // Down in a wave stays down (one life a wave): back once it's cleared.
+                let guest = lobby.guests[&link].id;
+                if lobby.rooms[&key].live_run().is_some_and(|run| run.phase == RunPhase::Fight && run.waiting.contains(&guest)) {
+                    return Err("You're down: back once the wave is cleared");
+                }
             }
             // In now, or once the class arrives.
             lobby.guests.get_mut(&link).expect("checked").playing = true;
@@ -798,8 +810,18 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
         RoomRequest::LeaveArena => {
             let key = room_key.ok_or("You're not in a room")?;
             lobby.guests.get_mut(&link).expect("checked").playing = false;
-            lobby.rooms.get_mut(&key).expect("in it").changed = true;
-            if send_off(lobby, ctx, link) {
+            let room = lobby.rooms.get_mut(&key).expect("in it");
+            room.changed = true;
+            // With the match on, the fighter stays in it: standing where it was, taking no
+            // orders, struck and killed like any other, and theirs again as it is when they come
+            // back in. Stepping out is no way out of a fight (nor back in whole). Leaving the
+            // room is the way to be done with it. (Practice has no lobby to step out to.)
+            if room.started && !room.practice {
+                if let Some(fighter) = lobby.fighter(link) {
+                    ctx.commands.entity(fighter).try_insert((crate::orders::Unmanned, PlayerInput::default(), crate::orders::WalkOrders::default()));
+                    info!(room = key.0, guest = lobby.guests[&link].id, "out to the lobby, their fighter left standing");
+                }
+            } else if send_off(lobby, ctx, link) {
                 info!(room = key.0, guest = lobby.guests[&link].id, "back to the lobby");
             }
         }
