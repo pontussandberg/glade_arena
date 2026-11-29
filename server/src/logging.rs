@@ -55,7 +55,26 @@ impl Plugin for LoggingPlugin {
 
 fn log_connect(trigger: On<Add, Connected>, links: Query<(&RemoteId, Option<&PeerAddr>), With<ClientOf>>) {
     let Ok((id, addr)) = links.get(trigger.entity) else { return };
-    info!(client = ?id.0, addr = ?addr.map(|a| a.0), "client connected");
+    info!(client = ?id.0, addr = ?addr.map(|a| short_addr(a.0.ip())), "client connected");
+}
+
+/// An address as it's logged: its network without the part that names one machine on it (an
+/// IPv4 address's last number, the far half and more of an IPv6 one). Enough to see many
+/// connections coming from one place; not an address that could be tied back to one player.
+fn short_addr(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            format!("{a}.{b}.{c}.x")
+        }
+        std::net::IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(ip) => short_addr(ip.into()),
+            None => {
+                let [a, b, c, ..] = ip.segments();
+                format!("{a:x}:{b:x}:{c:x}::x")
+            }
+        },
+    }
 }
 
 fn log_disconnect(
