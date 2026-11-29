@@ -672,8 +672,8 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
                     handle(lobby, allocator, ctx, link, RoomRequest::Practice(map))?;
                     let key = lobby.guests[&link].room.expect("just joined");
                     // Somewhere on the map, or it's not taken up: a number can also read "nan" or "1e30".
-                    let on_map = |at: &Vec2| at.is_finite() && at.abs().cmple(map.map().half_extents()).all();
-                    lobby.rooms.get_mut(&key).expect("just made").start = at.get(..2).map(|xy| Vec2::new(xy[0], xy[1])).filter(on_map);
+                    let start = at.get(..2).map(|xy| Vec2::new(xy[0], xy[1])).filter(|p| p.is_finite() && p.abs().cmple(map.map().half_extents()).all());
+                    lobby.rooms.get_mut(&key).expect("just made").start = start;
                     return Ok(());
                 }
             }
@@ -913,7 +913,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             let player = ctx.player_of(link).ok_or("You're not in the arena")?;
             match on {
                 true => {
-                    ctx.commands.entity(player).remove::<crate::replays::StopRecording>().insert(crate::replays::Recording::default());
+                    ctx.commands.entity(player).try_remove::<crate::replays::StopRecording>().try_insert(crate::replays::Recording::default());
                     info!(room = key.0, "recording a take");
                 }
                 false => {
@@ -957,7 +957,12 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
                 return Err("No cooldowns is for practice");
             }
             let player = ctx.player_of(link).ok_or("You're not in the arena")?;
-            ctx.commands.entity(player).entry::<Cooldowns>().and_modify(move |mut cooldowns| cooldowns.free = on);
+            // (No `try_` form of `entry`: quietly nothing if the fighter's gone by then, as the rest here.)
+            ctx.commands.entity(player).queue_silenced(move |mut fighter: EntityWorldMut| {
+                if let Some(mut cooldowns) = fighter.get_mut::<Cooldowns>() {
+                    cooldowns.free = on;
+                }
+            });
         }
         RoomRequest::RespawnNow => {
             let key = room_key.ok_or("You're not in a room")?;

@@ -169,8 +169,11 @@ fn open_lobby(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<PlainMaterial>>,
     mut shadows: Single<&mut CascadeShadowConfig, With<DirectionalLight>>,
+    mut lens: Single<&mut Projection, With<crate::camera::CameraRig>>,
 ) {
     **shadows = arena::sun_shadows(VISTA_SHADOWS);
+    // The stage is framed for this lens (the arena takes its own on the way in: `camera::wide_lens`).
+    **lens = Projection::Perspective(PerspectiveProjection::default());
     // The fighter we last went in as.
     let selected = chosen.0.unwrap_or_else(|| ClassId::playable().next().expect("at least one class"));
     let stage = Stage::of(current.0);

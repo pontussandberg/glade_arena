@@ -121,10 +121,10 @@ pub(super) fn place_players(
             input.move_to = None;
         }
         let mut player = commands.entity(entity);
-        player.remove::<NeedsSpawnPoint>();
+        player.try_remove::<NeedsSpawnPoint>();
         // New players start replicating here, so clients never see a placeholder position.
         if !replicated {
-            player.insert(replicated_player(id.0));
+            player.try_insert(replicated_player(id.0));
         }
     }
 }

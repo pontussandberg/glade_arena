@@ -578,7 +578,7 @@ pub(super) fn pin_stuck_spears(
         let tip = drawn.translation.with_y(height) - ahead * body_radius(size, height - drawn.translation.y) + transform.rotation * Vec3::X * BODY_BURY;
         let placed = Transform::from_translation(tip).with_rotation(transform.rotation).with_scale(transform.scale * STUCK_SCALE);
         *transform = Transform::from_matrix(drawn.to_matrix().inverse() * placed.to_matrix());
-        commands.entity(spear).try_insert(ChildOf(body)).remove::<PinTo>();
+        commands.entity(spear).try_insert(ChildOf(body)).try_remove::<PinTo>();
     }
 }
 
