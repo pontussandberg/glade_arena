@@ -915,7 +915,8 @@ impl Map {
                     if dx.abs().max(dy.abs()) != r {
                         continue;
                     }
-                    let c = t + IVec2::new(dx, dy);
+                    // Saturating, as `index` is: round a tile as far off as a number goes there's still no overflow.
+                    let c = t.saturating_add(IVec2::new(dx, dy));
                     let d = dx * dx + dy * dy;
                     if self.walkable(c) && best.is_none_or(|(bd, _)| d < bd) {
                         best = Some((d, c));
