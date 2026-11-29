@@ -24,7 +24,7 @@ impl Plugin for AudioPlugin {
         {
             app.init_non_send::<web::AudioLazy>();
             app.add_systems(Startup, web::warm_up);
-            app.add_systems(Update, (web::play_sounds, web::apply_volume.run_if(resource_changed::<crate::settings::Settings>)));
+            app.add_systems(Update, (web::play_sounds, web::apply_volume));
         }
         #[cfg(not(target_family = "wasm"))]
         app.add_systems(Update, |mut queue: ResMut<SoundQueue>| {
@@ -606,9 +606,11 @@ mod web {
         }
     }
 
-    /// The master gain follows the volume setting.
-    pub(super) fn apply_volume(settings: Res<crate::settings::Settings>, audio: NonSendMut<AudioLazy>) {
-        if let Some(out) = audio.0.as_ref() {
+    /// The master gain follows the volume setting: set as it changes, and once the output exists
+    /// (it's made on the first sound, which may be long after the setting was loaded).
+    pub(super) fn apply_volume(settings: Res<crate::settings::Settings>, audio: NonSendMut<AudioLazy>, mut set: Local<Option<f32>>) {
+        if let Some(out) = audio.0.as_ref().filter(|_| *set != Some(settings.volume)) {
+            *set = Some(settings.volume);
             out.master.gain().set_value(MASTER * settings.volume);
         }
     }
