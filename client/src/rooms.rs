@@ -48,7 +48,7 @@ pub struct Me {
 }
 
 /// The rooms there are, as the server last listed them.
-#[derive(Resource, Default, Debug)]
+#[derive(Resource, Default, Debug, PartialEq)]
 pub struct RoomList(pub Vec<RoomSummary>);
 
 
@@ -124,11 +124,11 @@ fn shown_on(screen: &Screen) -> bool {
 }
 
 /// The leaderboards, as the server last sent them: each party size's best runs, best first.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, PartialEq)]
 pub struct Leaderboards(pub Vec<arena_shared::rooms::HighScore>);
 
 /// The room we're in, if any.
-#[derive(Resource, Default, Debug)]
+#[derive(Resource, Default, Debug, PartialEq)]
 pub struct CurrentRoom(pub Option<RoomView>);
 
 impl CurrentRoom {
@@ -276,18 +276,13 @@ fn read_lobby_events(
                     next.set(Screen::Home);
                 }
             }
-            // Only news counts as a change, as for the room below: the server lists the rooms
-            // again whenever any room changes at all, one that isn't listed too, and the lobby's
-            // panel is built anew (scrolled back to its top) each time these change.
+            // Only news counts as a change, here and for the room below: the lobby's panel is
+            // built anew, scrolled back to its top, each time one of these changes.
             LobbyEvent::RoomList(rooms) => {
-                if list.0 != rooms {
-                    list.0 = rooms;
-                }
+                list.set_if_neq(RoomList(rooms));
             }
             LobbyEvent::HighScores(scores) => {
-                if boards.0 != scores {
-                    boards.0 = scores;
-                }
+                boards.set_if_neq(Leaderboards(scores));
             }
             LobbyEvent::NameYourScore { .. } => prompt.asked(&event),
             LobbyEvent::Room(view) => {
@@ -299,11 +294,7 @@ fn read_lobby_events(
                     }
                 }
                 current_map.set_if_neq(CurrentMap(view.map));
-                // Only news counts as a change: what's built from the room isn't built again for
-                // nothing.
-                if room.0.as_ref() != Some(&view) {
-                    room.0 = Some(view);
-                }
+                room.set_if_neq(CurrentRoom(Some(view)));
             }
             LobbyEvent::Left(reason) => {
                 room.0 = None;
