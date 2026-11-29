@@ -356,16 +356,18 @@ impl Hasted {
     }
 }
 
-/// A rush of speed from killing zombies: walking and attacking `strength` faster (0.1 = 10%)
-/// from `from`, fading linearly to nothing at `until` (ticks). Each zombie a fighter kills in a
-/// match starts it again, stronger by the zombies killed before (`FRENZY_PER_KILL` each; counted
-/// in `Member::zombie_kills`). Server-authoritative and replicated: an attack's speed is fixed as it
-/// starts (`Swing::haste`), and the action bar shows it.
+/// A rush of speed: walking and attacking `strength` faster (0.1 = 10%) from `from` to `until`
+/// (ticks). From killing zombies it's `steady`, whole till it's up and then gone: each kill
+/// while it lasts adds to it and starts its time again, so only killing without a pause builds
+/// it (`Frenzy::after_kill`), and a pause loses it all. One that isn't steady (an item's, a
+/// fury stone's) fades linearly to nothing instead. Server-authoritative and replicated: an
+/// attack's speed is fixed as it starts (`Swing::haste`), and the action bar shows it.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
 pub struct Frenzy {
     pub from: u32,
     pub until: u32,
     pub strength: f32,
+    pub steady: bool,
 }
 
 /// A fury stone's rush (`PickupKind::Fury`): attacking `FURY_HASTE` faster, fading to nothing
@@ -394,19 +396,38 @@ pub fn attack_haste(tick: TickTime, (frenzy, fury, practice): (Option<&Frenzy>, 
 }
 
 impl Frenzy {
-    /// The frenzy from a zombie kill at `now`, after `kills` others this match, for a fighter
-    /// that fights in `melee` or not (a melee fighter's lasts longer).
-    pub fn after_kill(now: u32, kills: u32, melee: bool) -> Frenzy {
-        let ticks = if melee { crate::config::FRENZY_MELEE_TICKS } else { crate::config::FRENZY_RANGED_TICKS };
-        let strength = crate::config::FRENZY_BASE + crate::config::FRENZY_PER_KILL * kills as f32;
-        Frenzy { from: now, until: now + ticks, strength }
+    /// What a zombie kill at `now` makes of this one: one kill more on top of it if it's a kill
+    /// frenzy still running (up to `FRENZY_MOST`), a first kill's otherwise; lasting from now.
+    pub fn after_kill(&self, now: u32) -> Frenzy {
+        use crate::config::{FRENZY_BASE, FRENZY_MOST, FRENZY_PER_KILL, FRENZY_TICKS};
+        let running = self.steady && now < self.until;
+        let strength = if running { (self.strength + FRENZY_PER_KILL).min(FRENZY_MOST) } else { FRENZY_BASE };
+        Frenzy { from: now, until: now + FRENZY_TICKS, strength, steady: true }
+    }
+
+    /// How many kills a kill frenzy running at `tick` is built of (0: none is).
+    pub fn kills(&self, tick: TickTime) -> u32 {
+        use crate::config::{FRENZY_BASE, FRENZY_PER_KILL};
+        if !self.steady || self.at(tick) == 0.0 { 0 } else { 1 + ((self.strength - FRENZY_BASE) / FRENZY_PER_KILL).round() as u32 }
+    }
+
+    /// How much of its time is left at `tick`, from 1 as it starts to 0 as it ends.
+    pub fn left(&self, tick: TickTime) -> f32 {
+        let (from, until) = (self.from as TickTime, self.until as TickTime);
+        if tick < from || tick >= until { 0.0 } else { (until - tick) as f32 / (until - from) as f32 }
     }
 
     /// How much faster it makes its fighter at `tick` (a fractional tick, for drawing in between):
-    /// 0 once it's faded.
+    /// 0 once it's over.
     pub fn at(&self, tick: TickTime) -> f32 {
-        let (from, until) = (self.from as TickTime, self.until as TickTime);
-        if tick < from || tick >= until { 0.0 } else { self.strength * (until - tick) as f32 / (until - from) as f32 }
+        let left = self.left(tick);
+        if left == 0.0 {
+            0.0
+        } else if self.steady {
+            self.strength
+        } else {
+            self.strength * left
+        }
     }
 }
 
@@ -978,7 +999,7 @@ impl Plugin for ProtocolPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{FRENZY_MELEE_TICKS, FRENZY_RANGED_TICKS};
+    use crate::config::{FRENZY_BASE, FRENZY_MOST, FRENZY_PER_KILL, FRENZY_TICKS};
 
     /// The attack button's hold sets whether it's held, and drops no click.
     #[test]
@@ -1007,17 +1028,25 @@ mod tests {
     }
 
     #[test]
-    fn frenzy_grows_with_kills_and_fades() {
-        let first = Frenzy::after_kill(100, 0, false);
-        assert!((first.strength - 0.1).abs() < 1e-6);
-        // After ten kills, the next one's is three times the first.
-        assert!((Frenzy::after_kill(100, 10, false).strength - 0.3).abs() < 1e-6);
-        assert_eq!(first.until - first.from, FRENZY_RANGED_TICKS);
-        assert_eq!(Frenzy::after_kill(100, 0, true).until - 100, FRENZY_MELEE_TICKS);
-        let half = 100.0 + FRENZY_RANGED_TICKS as TickTime / 2.0;
-        assert!((first.at(half) - 0.05).abs() < 1e-6, "fades linearly");
-        assert_eq!(first.at(99.0), 0.0);
-        assert_eq!(first.at(first.until as TickTime), 0.0);
+    fn frenzy_builds_while_the_kills_keep_coming_and_is_lost_to_a_pause() {
+        let first = Frenzy::default().after_kill(100);
+        assert!((first.strength - FRENZY_BASE).abs() < 1e-6 && first.until - first.from == FRENZY_TICKS);
+        // Whole till it's up, then gone.
+        assert_eq!(first.at(first.until as TickTime - 0.5), first.strength);
+        assert_eq!((first.at(99.0), first.at(first.until as TickTime)), (0.0, 0.0));
+        // A kill while it lasts adds to it and starts its time again.
+        let second = first.after_kill(first.until - 1);
+        assert!((second.strength - FRENZY_BASE - FRENZY_PER_KILL).abs() < 1e-6 && second.until == first.until - 1 + FRENZY_TICKS);
+        assert_eq!((first.kills(100.0), second.kills(second.from as TickTime), second.kills(second.until as TickTime)), (1, 2, 0));
+        // One after it's run out is a first kill again.
+        assert_eq!(second.after_kill(second.until).strength, FRENZY_BASE);
+        // However long the kills keep coming, no more than the most.
+        let long = (0..500).fold(Frenzy::default(), |frenzy, kill| frenzy.after_kill(100 + kill));
+        assert_eq!(long.strength, FRENZY_MOST);
+        // An item's or a stone's isn't built on, and fades as it did.
+        let stone = Frenzy { from: 100, until: 200, strength: 0.4, steady: false };
+        assert!((stone.at(150.0) - 0.2).abs() < 1e-6);
+        assert_eq!(stone.after_kill(150).strength, FRENZY_BASE);
     }
 
     #[test]

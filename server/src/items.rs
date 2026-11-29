@@ -516,7 +516,7 @@ fn attacker_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (
                 let (each, most, fade) = items::berserker_totem(level);
                 if let Ok((.., mut frenzy)) = r.holders.get_mut(holder) {
                     let strength = (frenzy.at(now as TickTime) + each).min(most);
-                    *frenzy = Frenzy { from: now, until: now + fade, strength };
+                    *frenzy = Frenzy { from: now, until: now + fade, strength, steady: false };
                 }
             }
             // An auto-attack's shot bounces on, and so does a bounce (one of the item's own hits,

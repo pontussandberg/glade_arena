@@ -53,7 +53,7 @@ pub(super) fn take_pickups(
                 PICKUP_RESPAWN_TICKS
             }
             PickupKind::Fury => {
-                *fury = Fury(Frenzy { from: now, until: now + FURY_TICKS, strength: FURY_HASTE.max(fury.0.at(now as TickTime)) });
+                *fury = Fury(Frenzy { from: now, until: now + FURY_TICKS, strength: FURY_HASTE.max(fury.0.at(now as TickTime)), steady: false });
                 FURY_RESPAWN_TICKS
             }
             PickupKind::Chest => {

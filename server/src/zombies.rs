@@ -9,7 +9,6 @@ use std::collections::HashMap;
 
 use super::*;
 
-use arena_shared::classes::AttackKind;
 use arena_shared::rooms::{RoomKey, ZOMBIES};
 
 use crate::rooms::{InRoom, Lobby};
@@ -112,25 +111,26 @@ pub(super) fn chase(
 }
 
 /// A zombie killed (its last hit by a player) counts toward its killer's zombie kills, and
-/// sends them into a frenzy as strong as those kills before it make it: walking and attacking
-/// faster, fading away (slower for a fighter in melee). A new one replaces what's left of the last.
+/// sends them into a frenzy, or builds on the one they're in (`Frenzy::after_kill`): walking and
+/// attacking faster for as long as the kills keep coming.
 pub(super) fn feed_frenzy(
     timeline: Res<LocalTimeline>,
     mut lobby: ResMut<Lobby>,
     killed: Query<(&InRoom, &Dead), (With<Zombie>, Added<Dead>)>,
-    mut killers: Query<(&PlayerId, &ClassId, &InRoom, &mut Frenzy), Without<Zombie>>,
+    mut killers: Query<(&PlayerId, &InRoom, &mut Frenzy), Without<Zombie>>,
 ) {
     let now = timeline.tick().0;
     for (room, dead) in &killed {
-        let Some(before) = lobby.count_zombie_kill(room.key, dead.killer) else { continue };
+        if lobby.count_zombie_kill(room.key, dead.killer).is_none() {
+            continue;
+        }
         // Against the waves, kills are counted, but frenzies come from items.
         if lobby.pve(room.key) {
             continue;
         }
         // Its killer may have left the arena since (its shot still flying): counted all the same.
-        let Some((_, class, _, mut frenzy)) = killers.iter_mut().find(|(id, _, r, _)| id.0 == dead.killer && *r == room) else { continue };
-        let melee = matches!(class.def().attack.kind, AttackKind::Melee { .. });
-        *frenzy = Frenzy::after_kill(now, before, melee);
+        let Some((_, _, mut frenzy)) = killers.iter_mut().find(|(id, r, _)| id.0 == dead.killer && *r == room) else { continue };
+        *frenzy = frenzy.after_kill(now);
     }
 }
 
