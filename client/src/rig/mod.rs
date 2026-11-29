@@ -69,7 +69,6 @@ pub(crate) use throw::*;
 mod shine;
 use shine::*;
 mod drips;
-pub(crate) use drips::SHED_BACKLOG;
 
 mod view;
 use drips::*;
