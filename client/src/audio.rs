@@ -24,7 +24,7 @@ impl Plugin for AudioPlugin {
         {
             app.init_non_send::<web::AudioLazy>();
             app.add_systems(Startup, web::warm_up);
-            app.add_systems(Update, (web::play_sounds, web::apply_volume));
+            app.add_systems(Update, (web::play_sounds, web::apply_volume.run_if(resource_changed::<crate::settings::Settings>)));
         }
         #[cfg(not(target_family = "wasm"))]
         app.add_systems(Update, |mut queue: ResMut<SoundQueue>| {
@@ -439,7 +439,7 @@ fn footstep_sounds(
 ) {
     use arena_shared::map::{Map, Tile};
     for (pos, class, is_me, footfalls) in &steps {
-        // A figure just given its count has taken no step (a pack come into view all stepped at once).
+        // A figure just given its count has taken no step.
         if footfalls.is_added() {
             continue;
         }
@@ -604,17 +604,15 @@ mod web {
 
     /// Opens the audio (suspended until the page's first click, as browsers want) and starts
     /// fetching the recordings, so they're decoded by the time anything sounds.
-    pub(super) fn warm_up(mut audio: NonSendMut<AudioLazy>) {
+    pub(super) fn warm_up(mut audio: NonSendMut<AudioLazy>, settings: Res<crate::settings::Settings>) {
         if audio.0.is_none() {
-            audio.0 = AudioOut::new();
+            audio.0 = AudioOut::new(settings.volume);
         }
     }
 
-    /// The master gain follows the volume setting: set as it changes, and once the output exists
-    /// (it's made on the first sound, which may be long after the setting was loaded).
-    pub(super) fn apply_volume(settings: Res<crate::settings::Settings>, audio: NonSendMut<AudioLazy>, mut set: Local<Option<f32>>) {
-        if let Some(out) = audio.0.as_ref().filter(|_| *set != Some(settings.volume)) {
-            *set = Some(settings.volume);
+    /// The master gain follows the volume setting.
+    pub(super) fn apply_volume(settings: Res<crate::settings::Settings>, audio: NonSendMut<AudioLazy>) {
+        if let Some(out) = audio.0.as_ref() {
             out.master.gain().set_value(MASTER * settings.volume);
         }
     }
@@ -646,6 +644,7 @@ mod web {
         mut audio: NonSendMut<AudioLazy>,
         me: Query<(&arena_shared::protocol::Pos, &arena_shared::protocol::PlayerId), With<crate::Me>>,
         camera: Res<crate::camera::CameraMode>,
+        settings: Res<crate::settings::Settings>,
     ) {
         if queue.sounds.is_empty() && queue.hushes.is_empty() {
             return;
@@ -653,7 +652,7 @@ mod web {
         let sounds = std::mem::take(&mut queue.sounds);
         let hushes = std::mem::take(&mut queue.hushes);
         if audio.0.is_none() {
-            audio.0 = AudioOut::new();
+            audio.0 = AudioOut::new(settings.volume);
         }
         let Some(out) = audio.0.as_mut() else { return };
         if out.ctx.state() != AudioContextState::Running {
@@ -753,7 +752,9 @@ mod web {
     }
 
     impl AudioOut {
-        fn new() -> Option<AudioOut> {
+        /// The output, its master gain at `volume` (the setting, as `apply_volume` keeps it from
+        /// then on: an output made after the setting last changed isn't told of it otherwise).
+        fn new(volume: f32) -> Option<AudioOut> {
             let ctx = AudioContext::new().ok()?;
             let squeeze = ctx.create_dynamics_compressor().ok()?;
             let (threshold, knee, ratio, attack, release) = SQUEEZE;
@@ -763,7 +764,7 @@ mod web {
             squeeze.attack().set_value(attack);
             squeeze.release().set_value(release);
             let master = ctx.create_gain().ok()?;
-            master.gain().set_value(MASTER);
+            master.gain().set_value(MASTER * volume);
             squeeze.connect_with_audio_node(&master).ok()?;
             master.connect_with_audio_node(&ctx.destination()).ok()?;
             // A second of white noise every noisy sound reads from, each from its own spot.

@@ -124,9 +124,6 @@ pub struct Lobby {
     /// was last sent the leaderboards.
     pub(crate) scores: crate::highscores::HighScores,
     scores_changed: bool,
-    /// Who may still name their entry on the leaderboards (by guest id): which run (its index
-    /// there) and which of its fighters they are.
-    naming: HashMap<u32, (usize, usize)>,
     /// Asked to (`LobbyEvent::NameYourScore`), by guest id, to send.
     prompts: Vec<(u32, LobbyEvent)>,
 }
@@ -152,6 +149,9 @@ struct Guest {
     satchel: Satchel,
     /// Ready for their room's leader to start (in its lobby, before the start).
     ready: bool,
+    /// The entry on the leaderboards they may still name: which run (its index there) and which
+    /// of its fighters they are.
+    naming: Option<(usize, usize)>,
 }
 
 struct Room {
@@ -599,6 +599,7 @@ fn greet(
                 zombie_kills: 0,
                 satchel: Satchel::default(),
                 ready: false,
+                naming: None,
             });
             ctx.send(link, LobbyEvent::Welcome { guest_id: id, name });
             let list = lobby.list();
@@ -672,8 +673,8 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
                     handle(lobby, allocator, ctx, link, RoomRequest::Practice(map))?;
                     let key = lobby.guests[&link].room.expect("just joined");
                     // Somewhere on the map, or it's not taken up: a number can also read "nan" or "1e30".
-                    let on_map = |at: &Vec2| at.is_finite() && at.abs().cmple(map.map().half_extents()).all();
-                    lobby.rooms.get_mut(&key).expect("just made").start = at.get(..2).map(|xy| Vec2::new(xy[0], xy[1])).filter(on_map);
+                    let start = at.get(..2).map(|xy| Vec2::new(xy[0], xy[1])).filter(|p| p.is_finite() && p.abs().cmple(map.map().half_extents()).all());
+                    lobby.rooms.get_mut(&key).expect("just made").start = start;
                     return Ok(());
                 }
             }
@@ -913,7 +914,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             let player = ctx.player_of(link).ok_or("You're not in the arena")?;
             match on {
                 true => {
-                    ctx.commands.entity(player).remove::<crate::replays::StopRecording>().insert(crate::replays::Recording::default());
+                    ctx.commands.entity(player).try_remove::<crate::replays::StopRecording>().try_insert(crate::replays::Recording::default());
                     info!(room = key.0, "recording a take");
                 }
                 false => {
@@ -957,7 +958,12 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
                 return Err("No cooldowns is for practice");
             }
             let player = ctx.player_of(link).ok_or("You're not in the arena")?;
-            ctx.commands.entity(player).entry::<Cooldowns>().and_modify(move |mut cooldowns| cooldowns.free = on);
+            // (No `try_` form of `entry`: quietly nothing if the fighter's gone by then, as the rest here.)
+            ctx.commands.entity(player).queue_silenced(move |mut fighter: EntityWorldMut| {
+                if let Some(mut cooldowns) = fighter.get_mut::<Cooldowns>() {
+                    cooldowns.free = on;
+                }
+            });
         }
         RoomRequest::RespawnNow => {
             let key = room_key.ok_or("You're not in a room")?;
@@ -983,7 +989,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
         RoomRequest::NameScore(name) => {
             let id = lobby.guests[&link].id;
             let name = clean_score_name(&name).ok_or("Give it a name")?;
-            let (index, member) = lobby.naming.remove(&id).ok_or("No score of yours to name")?;
+            let (index, member) = lobby.guests.get_mut(&link).expect("checked").naming.take().ok_or("No score of yours to name")?;
             info!(guest = id, name, "a score named");
             lobby.scores.rename(index, member, name);
             lobby.scores_changed = true;
@@ -1430,7 +1436,9 @@ impl Lobby {
         self.scores_changed = true;
         let Some(((place, of), score)) = self.scores.standing(index).zip(self.scores.get(index).cloned()) else { return };
         for (member, id) in fought.into_iter().enumerate() {
-            self.naming.insert(id, (index, member));
+            // One who fought it and has since left the server is asked nothing.
+            let Some(guest) = self.guests.values_mut().find(|guest| guest.id == id) else { continue };
+            guest.naming = Some((index, member));
             let name = score.party[member].0.clone();
             self.prompts.push((id, LobbyEvent::NameYourScore { wave: score.wave, place, of, size: score.party.len(), name }));
         }
@@ -1474,8 +1482,6 @@ fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>,
     let link = trigger.entity;
     leave(&mut lobby, &mut ctx, link);
     if let Some(guest) = lobby.guests.remove(&link) {
-        // Gone, it names no score (its leaving may just have scored its run): not kept for good.
-        lobby.naming.remove(&guest.id);
         info!(guest = guest.id, name = guest.name, "guest left");
     }
 }
