@@ -12,6 +12,7 @@
 use std::f32::consts::TAU;
 
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::math::Affine3A;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
@@ -493,8 +494,9 @@ fn drape(
                     Mesh3d(mote_mesh.0.clone()),
                     MeshMaterial3d(cloth.mote.clone()),
                     Transform::from_translation(chain[k] + jitter).with_scale(Vec3::ZERO),
-                    // A speck of light: drawn into the shadow pass too, each was two draws for no shadow to see.
-                    bevy::light::NotShadowCaster,
+                    // A speck of light, out of the shadow pass both ways (as the embers and drips are).
+                    NotShadowCaster,
+                    NotShadowReceiver,
                 ));
             }
         }

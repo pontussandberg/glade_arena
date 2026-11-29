@@ -526,8 +526,8 @@ pub(super) fn revive(
         // Up with nothing under way from the moment they fell, as one respawned is (`respawn`): a
         // swing that was winding up then doesn't go off now. What they'd earned (cooldowns run
         // down, a frenzy) they keep: they never left.
-        *attack = AttackState::default();
-        *dashing = Dashing::default();
+        attack.set_if_neq(AttackState::default());
+        dashing.set_if_neq(Dashing::default());
         chilled.set_if_neq(Chilled::default());
         commands.entity(player).remove::<Dead>();
         let guest = lobby.guest_id(controlled_by.owner);

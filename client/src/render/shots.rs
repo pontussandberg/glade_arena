@@ -340,7 +340,7 @@ pub(super) fn strike_home(
 /// bursts there, in its own light, as if it lost hold of itself: a bigger flash, sparks flung
 /// out every way. A bolt stopped short just ends
 /// (its hit is the fighter's to show), and so does every one cleared away mid-flight: at the
-/// end of a won match, with the map changed, or as we leave the room.
+/// end of a won match, with the map changed, or while we're not in the arena.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_strikes(
     mut strikes: ResMut<Strikes>,
@@ -358,9 +358,10 @@ pub(super) fn resolve_strikes(
     if strikes.0.is_empty() {
         return;
     }
-    // Our own fighter gone with them: we left the room (or lost the server), and its shots went
-    // with everything else in it, striking nothing.
-    let cleared = room.0.as_ref().is_some_and(|view| view.winner.is_some()) || time.elapsed_secs() - map_changed.0 < MAP_CLEAR_SECONDS || me.is_empty();
+    // We're not in the arena (out to the lobby, home, or cut off from the server): shots that go
+    // then go with everything else we were shown, striking nothing we'd see.
+    let out_of_the_arena = me.is_empty();
+    let cleared = room.0.as_ref().is_some_and(|view| view.winner.is_some()) || time.elapsed_secs() - map_changed.0 < MAP_CLEAR_SECONDS || out_of_the_arena;
     for strike in std::mem::take(&mut strikes.0) {
         if cleared {
             continue;
@@ -581,7 +582,7 @@ pub(super) fn pin_stuck_spears(
         let tip = drawn.translation.with_y(height) - ahead * body_radius(size, height - drawn.translation.y) + transform.rotation * Vec3::X * BODY_BURY;
         let placed = Transform::from_translation(tip).with_rotation(transform.rotation).with_scale(transform.scale * STUCK_SCALE);
         *transform = Transform::from_matrix(drawn.to_matrix().inverse() * placed.to_matrix());
-        commands.entity(spear).try_insert(ChildOf(body)).remove::<PinTo>();
+        commands.entity(spear).try_insert(ChildOf(body)).try_remove::<PinTo>();
     }
 }
 
