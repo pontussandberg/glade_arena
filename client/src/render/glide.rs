@@ -89,7 +89,7 @@ type Base = (u32, Vec2, Motion, AttackState);
 
 /// Where we are at tick `at` (fractional, between two ticks' steps), walked on from `base` tick
 /// by tick by `step`, each tick by the walk ordered for it, our attack stepped along with it.
-fn predict(sends: &VecDeque<(u32, Vec2)>, base: Base, at: f32, mut step: impl FnMut(Vec2, Motion, &mut AttackState, Vec2, u32) -> (Vec2, Motion)) -> (Vec2, f32) {
+fn predict(sends: &VecDeque<(u32, Vec2)>, base: Base, at: TickTime, mut step: impl FnMut(Vec2, Motion, &mut AttackState, Vec2, u32) -> (Vec2, Motion)) -> (Vec2, f32) {
     let (base_tick, mut pos, mut motion, mut attack) = base;
     let last = (at.floor() as u32).max(base_tick).min(base_tick + PREDICT_MOST_TICKS);
     let mut before = (pos, motion.height);
@@ -97,7 +97,8 @@ fn predict(sends: &VecDeque<(u32, Vec2)>, base: Base, at: f32, mut step: impl Fn
         before = (pos, motion.height);
         (pos, motion) = step(pos, motion, &mut attack, walk_at(sends, tick), tick);
     }
-    (before.0.lerp(pos, at.fract()), before.1 + (motion.height - before.1) * at.fract())
+    let between = at.fract() as f32;
+    (before.0.lerp(pos, between), before.1 + (motion.height - before.1) * between)
 }
 
 /// Our fighter's position: predicted from the server's latest position
@@ -160,8 +161,8 @@ pub(super) fn predict_me(
                 predicted.lead = Some(lead);
             }
         }
-        let at_before = clock.now(true) + ME_BEHIND_TICKS + lead_before;
-        let at = clock.now(true) + ME_BEHIND_TICKS + lead;
+        let at_before = clock.now(true) + (ME_BEHIND_TICKS + lead_before) as TickTime;
+        let at = clock.now(true) + (ME_BEHIND_TICKS + lead) as TickTime;
         // The next walk we send is for the newest tick stepped here: never one before the last
         // sent, unless that was left far ahead by a lead that shrank.
         let next = at.floor() as u32 + 1;
@@ -181,7 +182,7 @@ pub(super) fn predict_me(
                     dashing.0 = None;
                 }
                 let input = PlayerInput { walk, aim: Vec2::X, jump_held: jumps.jumping_at(tick), ..default() };
-                let boost = (1.0 + frenzy.at(tick as f32)) * sim::winding_speed(*class, attack);
+                let boost = (1.0 + frenzy.at(tick as TickTime)) * sim::winding_speed(*class, attack);
                 let to = sim::move_player_boosted(map, from, &input, *class, &AttackState::default(), &mut dashing, &mut motion, &chilled, &hasted, tick, boost);
                 // Knocked up, no attacking, and one winding up is lost.
                 *attack = if chilled.lifted_at(tick) {
@@ -189,7 +190,7 @@ pub(super) fn predict_me(
                 } else {
                     let clicked = PlayerInput { aim: Vec2::X, fire: attacks.clicked_at(tick), draw: draws.held_at(tick), ..default() };
                     let (next, _) = sim::release_attack(tick, PeerId::Server, *class, to, clicked.draw, *attack);
-                    let haste = attack_haste(tick as f32, (Some(&frenzy), fury.as_ref(), practice));
+                    let haste = attack_haste(tick as TickTime, (Some(&frenzy), fury.as_ref(), practice));
                     sim::start_attack_hasted(tick, *class, &clicked, next, haste)
                 };
                 (to, motion)
@@ -276,7 +277,7 @@ pub(super) fn lift_fighters(
         let span = chilled.lifted;
         let lifted = if span.covers(now) {
             let ticks = (span.until - span.from).max(1) as f32;
-            let t = (now - span.from as f32) / ticks;
+            let t = ticks_since(now, span.from) / ticks;
             LIFT_HEIGHT * (ticks / FULL_LIFT_TICKS).min(1.0) * 4.0 * t * (1.0 - t)
         } else {
             0.0

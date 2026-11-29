@@ -122,8 +122,10 @@ pub const WISP_REACH: f32 = 0.75;
 /// Where wisp `wisp` of `count` is, from its holder, at `tick` (fractional, for drawing): evenly
 /// spaced on a circle `orbit` out, turning `WISP_TURNS` a second. Only the server decides what
 /// they touch; the client draws them from this.
-pub fn wisp_offset(tick: f32, wisp: u32, count: u32, orbit: f32) -> Vec2 {
-    let angle = tick / TICK_HZ as f32 * WISP_TURNS * std::f32::consts::TAU + wisp as f32 * std::f32::consts::TAU / count.max(1) as f32;
+pub fn wisp_offset(tick: crate::protocol::TickTime, wisp: u32, count: u32, orbit: f32) -> Vec2 {
+    // How far round they are is the part of a turn left over, which is small whatever the tick.
+    let turned = (tick / TICK_HZ as f64 * WISP_TURNS as f64).fract() as f32;
+    let angle = turned * std::f32::consts::TAU + wisp as f32 * std::f32::consts::TAU / count.max(1) as f32;
     Vec2::from_angle(angle) * orbit
 }
 /// Hoarfrost Boots: (slow, how long a patch lasts in ticks, how often one is left in ticks).

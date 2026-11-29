@@ -48,11 +48,11 @@ pub(super) fn read_local_input(
     let my_class = me.map(|(_, class, ..)| class.def());
     let ready = |slot: AbilitySlot| {
         me.is_some_and(|(_, class, cooldowns, _)| {
-            class.def().ability(slot).is_some_and(|ability| cooldowns.usable_at(slot, ability) as f32 <= clock.now(true))
+            class.def().ability(slot).is_some_and(|ability| cooldowns.usable_at(slot, ability) as TickTime <= clock.now(true))
         })
     };
     // Whether our next attack may start now: none in progress, or the last one's timer run out.
-    let attack_ready = me.is_some_and(|(_, class, _, attack)| attack.swing.is_none_or(|swing| swing.ready_at(&class.def().attack) as f32 <= clock.now(true)));
+    let attack_ready = me.is_some_and(|(_, class, _, attack)| attack.swing.is_none_or(|swing| swing.ready_at(&class.def().attack) as TickTime <= clock.now(true)));
     let me = me.map(|(p, ..)| p.0);
     // Whether the cursor is on a HUD control, or on an ability's icon (and which). Tested on the
     // nodes themselves, so nothing drawn over them can get in the way.

@@ -106,10 +106,10 @@ pub(crate) fn empty_hands(rigs: Query<(&Rig, &HeldAt)>, mut parts: Query<&mut Vi
 /// mid-`flick` of a thrown ability (0 if none, as `pose_rigs` layers it on), facing, stepping, walking and
 /// striding as `walk` says: where its hand lets go, wherever between frames that falls.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn pose_releasing(class: ClassId, moves: &Moves, attack: &AttackState, joints: &Joints, dt: f32, at: f32, flick: f32, walk: (Vec2, Vec2, f32, f32)) -> Posed {
+pub(crate) fn pose_releasing(class: ClassId, moves: &Moves, attack: &AttackState, joints: &Joints, dt: f32, at: TickTime, flick: f32, walk: (Vec2, Vec2, f32, f32)) -> Posed {
     let (look, step, walking, stride) = walk;
     let drive = held_drive(class, moves, attack);
-    let (windup, released, ahead) = ahead_of_springs(class, moves, None, Some(drive), at + drive);
+    let (windup, released, ahead) = ahead_of_springs(class, moves, None, Some(drive), at + drive as TickTime);
     let (draw, throw, smear) = strike_phase(class, moves, attack, windup, released, ahead);
     let phase = Phase { draw, throw: throw.max(flick), dashing: 0.0 };
     let angles = joints.clone().follow(&targets(moves, phase, step, walking), dt, moves);

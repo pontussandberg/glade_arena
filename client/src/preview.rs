@@ -532,7 +532,7 @@ fn preview_attacks() {
                 attack.released_at = Some(release as u32);
             }
             let released = attack.released_at.map(|at| now - at as f32);
-            let (shown, shown_released, ahead) = ahead_of_springs(class, moves, attack.winding_up(), released, now);
+            let (shown, shown_released, ahead) = ahead_of_springs(class, moves, attack.winding_up(), released, now as arena_shared::protocol::TickTime);
             let (draw, throw, smear) = strike_phase(class, moves, &attack, shown, shown_released, ahead);
             let phase = Phase { draw, throw, dashing: 0.0 };
             let angles = joints.follow(&targets(moves, phase, Vec2::ZERO, 0.0), dt, moves);
@@ -640,7 +640,7 @@ fn preview_action_view() {
                 attack.released_at = Some(release as u32);
             }
             let released = attack.released_at.map(|at| now - at as f32);
-            let (shown, shown_released, ahead) = ahead_of_springs(class, moves, attack.winding_up(), released, now);
+            let (shown, shown_released, ahead) = ahead_of_springs(class, moves, attack.winding_up(), released, now as arena_shared::protocol::TickTime);
             let (draw, throw, smear) = strike_phase(class, moves, &attack, shown, shown_released, ahead);
             let phase = Phase { draw, throw, dashing: 0.0 };
             // Posed as `rig::pose_rigs` does, the blow onto the crosshair's line.

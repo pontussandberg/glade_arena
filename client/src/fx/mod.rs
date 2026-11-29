@@ -632,6 +632,6 @@ fn secs(ticks: f32) -> f32 {
 }
 
 /// The clock effects are timed on: the timeline others' fighters are drawn on.
-pub(crate) fn fx_now(clock: &AttackClock) -> f32 {
+pub(crate) fn fx_now(clock: &AttackClock) -> TickTime {
     clock.now(false)
 }

@@ -849,9 +849,9 @@ fn a_fury_stone_quickens_attacks_only() {
     });
     let now = p.server.world().resource::<lightyear::prelude::LocalTimeline>().tick().0;
     let fury = player::<Fury>(&mut p.server, 1).unwrap();
-    assert!(fury.0.at(now as f32) > 0.2, "barely any rush: {fury:?}");
+    assert!(fury.0.at(now as TickTime) > 0.2, "barely any rush: {fury:?}");
     assert_eq!(player::<Hasted>(&mut p.server, 1).unwrap().speed_factor(now), 1.0, "it hasted walking");
-    assert_eq!(player::<Frenzy>(&mut p.server, 1).unwrap().at(now as f32), 0.0, "it frenzied");
+    assert_eq!(player::<Frenzy>(&mut p.server, 1).unwrap().at(now as TickTime), 0.0, "it frenzied");
 }
 
 /// Everyone ready brings the wave on soon; someone no longer ready gives the shop its time back.

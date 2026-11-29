@@ -350,7 +350,7 @@ pub(super) fn attack(
         }
         // A frenzy (or a fury stone's rush, or practice's set speed) speeds up the attack it
         // starts, all through.
-        let haste = attack_haste(now.0 as f32, (Some(frenzy), fury, practice));
+        let haste = attack_haste(now.0 as TickTime, (Some(frenzy), fury, practice));
         let next = sim::start_attack_hasted(now.0, *class, &input, next, haste);
         if next.swing.is_some_and(|w| w.started_at == now.0) {
             input.move_to = None;

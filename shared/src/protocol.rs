@@ -123,21 +123,32 @@ pub struct AttackState {
     pub primed: Option<(AbilitySlot, f32)>,
 }
 
+/// A tick with the part of the next that has gone by, for drawing in between: `now` on a clock
+/// that runs on from tick to tick. Wide enough to hold any tick and its fraction: a narrower
+/// float keeps less and less of the fraction as the count grows, and in the end not every tick.
+/// What's worked out from one is how far it is from some tick, which is small and narrows safely.
+pub type TickTime = f64;
+
+/// How long ago `tick` was at `now`, in ticks (below nought: still to come).
+pub fn ticks_since(now: TickTime, tick: u32) -> f32 {
+    (now - tick as TickTime) as f32
+}
+
 impl AttackState {
     /// Would an attack started at `now` (a fractional tick) be quick?
-    pub fn quick_at(&self, now: f32) -> bool {
-        self.quick_until.is_some_and(|until| now <= until as f32)
+    pub fn quick_at(&self, now: TickTime) -> bool {
+        self.quick_until.is_some_and(|until| now <= until as TickTime)
     }
 
     /// Is the next attack (or the one under way) empowered by the `follow_up` at `now` (a
     /// fractional tick)?
-    pub fn empowered_at(&self, now: f32) -> bool {
+    pub fn empowered_at(&self, now: TickTime) -> bool {
         self.quick_at(now) || self.swing.is_some_and(|swing| swing.quick)
     }
 
     /// Is the `follow_up` still to be used at `now` (a fractional tick): armed, or its empowered
     /// attack winding up? Not once that attack has gone off, hit or miss.
-    pub fn armed_at(&self, now: f32) -> bool {
+    pub fn armed_at(&self, now: TickTime) -> bool {
         self.quick_at(now) || self.winding_up().is_some_and(|swing| swing.quick)
     }
 
@@ -231,14 +242,14 @@ impl Swing {
 
     /// How far it is from going off to the next attack being ready at `now` (a fractional
     /// tick), from 0 to 1: the cast bar, shown once it has gone off.
-    pub fn cooldown_progress(&self, now: f32, attack: &AttackDef) -> f32 {
-        let (from, to) = (self.releases_at(attack) as f32, self.ready_at(attack) as f32);
-        ((now - from) / (to - from)).clamp(0.0, 1.0)
+    pub fn cooldown_progress(&self, now: TickTime, attack: &AttackDef) -> f32 {
+        let (from, to) = (self.releases_at(attack), self.ready_at(attack));
+        ((now - from as TickTime) as f32 / (to - from) as f32).clamp(0.0, 1.0)
     }
 
     /// How far along the windup is at `now` (a fractional tick), from 0 to 1.
-    pub fn windup_progress(&self, now: f32, attack: &AttackDef) -> f32 {
-        ((now - self.started_at as f32) / self.windup_ticks(attack) as f32).clamp(0.0, 1.0)
+    pub fn windup_progress(&self, now: TickTime, attack: &AttackDef) -> f32 {
+        ((now - self.started_at as TickTime) as f32 / self.windup_ticks(attack) as f32).clamp(0.0, 1.0)
     }
 }
 
@@ -277,15 +288,15 @@ pub struct Span {
 
 impl Span {
     /// Whether the span covers `now` (a fractional tick for drawing in between).
-    pub fn covers(&self, now: f32) -> bool {
-        self.from as f32 <= now && now < self.until as f32
+    pub fn covers(&self, now: TickTime) -> bool {
+        self.from as TickTime <= now && now < self.until as TickTime
     }
 
     /// `ticks` from the tick after `now`, or the rest of this span if it's still running and
     /// lasts longer.
     fn renewed(self, now: u32, ticks: u32) -> Span {
         let until = now + 1 + ticks;
-        if self.covers(now as f32 + 1.0) && self.until >= until { self } else { Span { from: now + 1, until } }
+        if self.covers(now as TickTime + 1.0) && self.until >= until { self } else { Span { from: now + 1, until } }
     }
 }
 
@@ -294,7 +305,7 @@ impl Chilled {
     /// it's at least as strong; a root extends a running one.
     pub fn apply(&mut self, chill: Chill, now: u32) {
         if chill.slow > 0.0 && chill.slow_ticks > 0 {
-            let running = self.slowed.covers(now as f32 + 1.0);
+            let running = self.slowed.covers(now as TickTime + 1.0);
             if !running || chill.slow >= self.slow {
                 self.slowed = self.slowed.renewed(now, chill.slow_ticks);
                 self.slow = chill.slow;
@@ -310,16 +321,16 @@ impl Chilled {
 
     /// Off its feet (knocked up) at `tick`.
     pub fn lifted_at(&self, tick: u32) -> bool {
-        self.lifted.covers(tick as f32)
+        self.lifted.covers(tick as TickTime)
     }
 
     /// What's left of a player's speed at `tick` (1 unslowed).
     pub fn speed_factor(&self, tick: u32) -> f32 {
-        if self.slowed.covers(tick as f32) { 1.0 - self.slow } else { 1.0 }
+        if self.slowed.covers(tick as TickTime) { 1.0 - self.slow } else { 1.0 }
     }
 
     pub fn rooted_at(&self, tick: u32) -> bool {
-        self.rooted.covers(tick as f32)
+        self.rooted.covers(tick as TickTime)
     }
 }
 
@@ -336,7 +347,7 @@ impl Hasted {
 
     /// How many times its walking speed a player has at `tick` (1 unhasted).
     pub fn speed_factor(&self, tick: u32) -> f32 {
-        if self.0.covers(tick as f32) { crate::config::HASTE_FACTOR } else { 1.0 }
+        if self.0.covers(tick as TickTime) { crate::config::HASTE_FACTOR } else { 1.0 }
     }
 }
 
@@ -373,7 +384,7 @@ impl PracticeHaste {
 /// How much faster an attack started at `tick` goes (`sim::start_attack_hasted`): its fighter's
 /// frenzy, a fury stone's rush and practice's set speed, added up. The server, our prediction and
 /// the live stats all work it out here, so they agree.
-pub fn attack_haste(tick: f32, (frenzy, fury, practice): (Option<&Frenzy>, Option<&Fury>, Option<&PracticeHaste>)) -> f32 {
+pub fn attack_haste(tick: TickTime, (frenzy, fury, practice): (Option<&Frenzy>, Option<&Fury>, Option<&PracticeHaste>)) -> f32 {
     frenzy.map_or(0.0, |f| f.at(tick)) + fury.map_or(0.0, |f| f.0.at(tick)) + practice.map_or(0.0, |p| p.0)
 }
 
@@ -388,9 +399,9 @@ impl Frenzy {
 
     /// How much faster it makes its fighter at `tick` (a fractional tick, for drawing in between):
     /// 0 once it's faded.
-    pub fn at(&self, tick: f32) -> f32 {
-        let (from, until) = (self.from as f32, self.until as f32);
-        if tick < from || tick >= until { 0.0 } else { self.strength * (until - tick) / (until - from) }
+    pub fn at(&self, tick: TickTime) -> f32 {
+        let (from, until) = (self.from as TickTime, self.until as TickTime);
+        if tick < from || tick >= until { 0.0 } else { self.strength * (until - tick) as f32 / (until - from) as f32 }
     }
 }
 
@@ -595,12 +606,12 @@ pub struct Waygate {
 impl Waygate {
     /// How many ticks (fractional, for drawing between them) until it opens at `tick`: 0 while
     /// it's open.
-    pub fn closed_for(&self, tick: f32) -> f32 {
-        self.back_at.map_or(0.0, |back_at| (back_at as f32 - tick).max(0.0))
+    pub fn closed_for(&self, tick: TickTime) -> f32 {
+        self.back_at.map_or(0.0, |back_at| (back_at as TickTime - tick).max(0.0) as f32)
     }
 
     pub fn open_at(&self, tick: u32) -> bool {
-        self.closed_for(tick as f32) == 0.0
+        self.closed_for(tick as TickTime) == 0.0
     }
 }
 
@@ -998,10 +1009,10 @@ mod tests {
         assert!((Frenzy::after_kill(100, 10, false).strength - 0.3).abs() < 1e-6);
         assert_eq!(first.until - first.from, FRENZY_RANGED_TICKS);
         assert_eq!(Frenzy::after_kill(100, 0, true).until - 100, FRENZY_MELEE_TICKS);
-        let half = 100.0 + FRENZY_RANGED_TICKS as f32 / 2.0;
+        let half = 100.0 + FRENZY_RANGED_TICKS as TickTime / 2.0;
         assert!((first.at(half) - 0.05).abs() < 1e-6, "fades linearly");
         assert_eq!(first.at(99.0), 0.0);
-        assert_eq!(first.at(first.until as f32), 0.0);
+        assert_eq!(first.at(first.until as TickTime), 0.0);
     }
 
     #[test]

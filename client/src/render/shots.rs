@@ -116,11 +116,11 @@ pub(super) fn fly_shots(
     let tick = clock.now(true);
     for (projectile, mut transform, mut visibility, thrown, spin) in &mut shots {
         let speed = projectile.class.def().shot(projectile.ability).map_or(0.0, |s| s.speed);
-        let at_tick = tick.max(projectile.spawn_tick as f32 - 1.0);
+        let at_tick = tick.max(projectile.spawn_tick as TickTime - 1.0);
         // Just where the sim has it: aimed up or down (the camera's), it rises or falls
         // as it flies (and a thrown one drops from the hand on), its nose along its flight. A
         // thrown one is let go a little higher than that and comes onto its path (`Thrown`).
-        let path_at = |tick: f32| {
+        let path_at = |tick: TickTime| {
             let height = sim::projectile_height(projectile, tick);
             let on_path = to_world(sim::projectile_pos(projectile, tick), height);
             let along = Quat::from_rotation_y(projectile.dir.to_angle());
@@ -141,7 +141,7 @@ pub(super) fn fly_shots(
             None if projectile.ability.is_none()
                 && !projectile.extra
                 && holders.iter().any(|(id, held, _)| {
-                    id.0 == projectile.owner && tick < projectile.spawn_tick as f32 + held.drive + MAX_HOLD_TICKS && held.let_go.is_none_or(|at| at < projectile.spawn_tick)
+                    id.0 == projectile.owner && ticks_since(tick, projectile.spawn_tick) < held.drive + MAX_HOLD_TICKS && held.let_go.is_none_or(|at| at < projectile.spawn_tick)
                 }) =>
             {
                 visibility.set_if_neq(Visibility::Hidden);
@@ -164,8 +164,8 @@ pub(super) fn fly_shots(
                             // Dead on the crosshair's line, but at the very start of its path,
                             // level with the body -- never popping in out in front of it -- and
                             // caught up to where it really is as it settles.
-                            let lag = at_tick - (projectile.spawn_tick as f32 - 1.0);
-                            let (_, from, along, tilt) = path_at(at_tick - lag);
+                            let lag = ticks_since(at_tick, projectile.spawn_tick) + 1.0;
+                            let (_, from, along, tilt) = path_at(at_tick - lag as TickTime);
                             (from, along * tilt, leaving.scale, lag, CONVERGE_METERS)
                         } else {
                             (leaving.translation, leaving.rotation, leaving.scale, 0.0, CONVERGE_METERS)
@@ -175,7 +175,7 @@ pub(super) fn fly_shots(
                 *thrown.launch.insert(match start {
                     Some((from, rotation, scale, lag, converge)) => {
                         // No more than `MAX_CATCH_UP` behind its real path.
-                        let mut offset = from - path_at(at_tick - lag).1;
+                        let mut offset = from - path_at(at_tick - lag as TickTime).1;
                         let excess = offset.dot(forward_dir) + MAX_CATCH_UP;
                         offset -= forward_dir * excess.min(0.0);
                         Launch { at: now, from, offset, held: rotation, scale, lag, converge }
@@ -194,7 +194,7 @@ pub(super) fn fly_shots(
         let left = |seconds: f32| (1.0 - since / seconds).max(0.0).powi(2);
         // One left behind along its path catches up along it within `SETTLE_SECONDS`, on just
         // the curve it flies (onto the crosshair's line), only a moment late.
-        let (_, on_path, along, tilt) = if launch.lag > 0.0 { path_at(at_tick - launch.lag * left(SETTLE_SECONDS)) } else { (height, on_path, along, tilt) };
+        let (_, on_path, along, tilt) = if launch.lag > 0.0 { path_at(at_tick - (launch.lag * left(SETTLE_SECONDS)) as TickTime) } else { (height, on_path, along, tilt) };
         let forward_dir = along * Vec3::X;
         let give_back = SETTLE_SECONDS.max(8.0 * ahead / speed.max(1.0));
         // Across and down onto its path over `Launch::converge` of flight, on a parabola: leaving
@@ -387,14 +387,14 @@ fn resolve_strike(
     let Some(shot) = projectile.class.def().shot(projectile.ability) else { return };
     let Some(removed) = clock.latest_tick() else { return };
     let ground = map.0.map();
-    let at = |tick: f32| to_world(sim::projectile_pos(projectile, tick), sim::projectile_height(projectile, tick));
-    let posed = |tick: f32| Quat::from_rotation_y(projectile.dir.to_angle()) * Quat::from_rotation_z(sim::projectile_pitch(projectile, tick).atan());
+    let at = |tick: TickTime| to_world(sim::projectile_pos(projectile, tick), sim::projectile_height(projectile, tick));
+    let posed = |tick: TickTime| Quat::from_rotation_y(projectile.dir.to_angle()) * Quat::from_rotation_z(sim::projectile_pitch(projectile, tick).atan());
     // The tick the map itself would end it, looked for up to a couple past the removal (the
     // removal's tick is read a packet late): removed earlier than that, it ended in a fighter.
     let map_end = (projectile.spawn_tick..=removed.saturating_add(2))
-        .find(|&t| sim::projectile_expired(ground, sim::projectile_pos(projectile, t as f32), projectile, t));
+        .find(|&t| sim::projectile_expired(ground, sim::projectile_pos(projectile, t as TickTime), projectile, t));
     let end_tick = map_end.unwrap_or(removed);
-    let flown = sim::projectile_flown(projectile, removed as f32);
+    let flown = sim::projectile_flown(projectile, removed as TickTime);
     let spent = flown > shot.range - STOPPED_SHORT;
     let now = time.elapsed_secs();
     let seed = strike.seed;
@@ -402,7 +402,7 @@ fn resolve_strike(
     // before the hand has visibly let go of it, and the strike is all there is to see of it.
     if !strike.thrown {
         if spent && strike.visible {
-            burst(commands, visuals, strike.light.clone(), at(end_tick as f32), now, seed);
+            burst(commands, visuals, strike.light.clone(), at(end_tick as TickTime), now, seed);
         }
         return;
     }
@@ -413,8 +413,8 @@ fn resolve_strike(
     // nothing stopped it sooner; nothing in its way at all (spent in the air over water, off the
     // map), it just ends.
     let ground_end = map_end.and_then(|e| {
-        let step = |tick: f32| (sim::projectile_pos(projectile, tick), sim::projectile_height(projectile, tick));
-        ground.shot_end(step(e as f32 - 1.0), step(e as f32)).map(|found| (to_world(found.at, found.height), posed(e as f32)))
+        let step = |tick: TickTime| (sim::projectile_pos(projectile, tick), sim::projectile_height(projectile, tick));
+        ground.shot_end(step(e as TickTime - 1.0), step(e as TickTime)).map(|found| (to_world(found.at, found.height), posed(e as TickTime)))
     });
     // Removed before the map would have ended it: it struck a fighter on the stretch judged the
     // tick it was removed -- reaching back far enough to cover a point-blank hit, whose removal
@@ -424,17 +424,17 @@ fn resolve_strike(
     // read a tick apart either way, so a seeker that finds no one takes the map's end instead.
     let into_fighter = map_end.is_none_or(|e| e > removed);
     let seek = into_fighter.then(|| {
-        let from = at((removed as f32 - 3.0).max(projectile.spawn_tick as f32 - 1.0));
-        let to = at(map_end.map_or(removed as f32 + 1.0, |e| e as f32));
+        let from = at((removed as TickTime - 3.0).max(projectile.spawn_tick as TickTime - 1.0));
+        let to = at(map_end.map_or(removed as TickTime + 1.0, |e| e as TickTime));
         (from, to)
     });
     let end = if into_fighter { None } else { ground_end };
     // The flash and splinters right at the strike; ended in the air, where the sim ends it.
-    let turned = end.map_or_else(|| posed(removed as f32), |(_, turned)| turned);
+    let turned = end.map_or_else(|| posed(removed as TickTime), |(_, turned)| turned);
     let point = match (seek, end) {
         (Some((_, to)), _) => to,
         (_, Some((strike, _))) => strike,
-        _ => at(end_tick as f32),
+        _ => at(end_tick as TickTime),
     };
     let light = visuals.material(materials, Look::Spark);
     let bit = || (Mesh3d(visuals.impact.clone()), MeshMaterial3d(light.clone()), Transform::from_translation(point).with_scale(Vec3::ZERO), NotShadowCaster);

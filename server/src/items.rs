@@ -263,7 +263,7 @@ pub(super) fn tick_items(
                 Item::WispLantern => {
                     let (count, damage, orbit, again) = items::wisp_lantern(level);
                     for wisp in 0..count {
-                        let at = pos.0 + wisp_offset(now as f32, wisp, count, orbit);
+                        let at = pos.0 + wisp_offset(now as TickTime, wisp, count, orbit);
                         let mut struck = Vec::new();
                         let resting = |target: PeerId, state: &ItemState| state.wisp_hits.iter().any(|&(w, p, _)| w == wisp && p == target);
                         strike(&mut commands, &mut log, now, &mut targets, by(item), Blow::ability(damage, Chill::default()), |target, p, size| {
@@ -515,7 +515,7 @@ fn attacker_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (
             Item::BerserkerTotem if hit.killed => {
                 let (each, most, fade) = items::berserker_totem(level);
                 if let Ok((.., mut frenzy)) = r.holders.get_mut(holder) {
-                    let strength = (frenzy.at(now as f32) + each).min(most);
+                    let strength = (frenzy.at(now as TickTime) + each).min(most);
                     *frenzy = Frenzy { from: now, until: now + fade, strength };
                 }
             }
@@ -532,7 +532,7 @@ fn attacker_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (
                 let Some(dir) = (at - hit.at).try_normalize() else { continue };
                 // On from as high as it struck, straight at the next one's middle: not on up or
                 // down as the first was aimed.
-                let from = arena_shared::sim::projectile_height(&shot.projectile, now as f32);
+                let from = arena_shared::sim::projectile_height(&shot.projectile, now as TickTime);
                 let climb = (feet + SHOT_HEIGHT - from) / at.distance(hit.at);
                 let projectile = Projectile { origin: hit.at, dir, spawn_tick: now, crit: false, extra: true, lift: from - SHOT_HEIGHT, climb, ..shot.projectile };
                 let spawned = spawn_projectile(&mut r.commands, projectile, hit.side, shot.might * keeps);

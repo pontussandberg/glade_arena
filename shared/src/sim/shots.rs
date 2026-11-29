@@ -7,7 +7,7 @@ use super::*;
 use crate::classes::{Chill, Shot};
 use crate::config::{ACTION_LOOK_HEIGHT, ACTION_SHOULDER, BODY_HEIGHT, GRAVITY, SHOT_HEIGHT, SHOULDER_WALL_MARGIN};
 use crate::map::{Map, ShotEnd};
-use crate::protocol::Projectile;
+use crate::protocol::{Projectile, TickTime};
 
 /// Where a shot starts: at the edge of the shooter, so it doesn't start inside them.
 pub(crate) fn shot_spawn(pos: Vec2, dir: Vec2, radius: f32) -> Vec2 {
@@ -58,13 +58,13 @@ pub(super) fn shot(projectile: &Projectile) -> Shot {
 /// How far a projectile has flown at `tick` (after that tick's step; fractional ticks for
 /// drawing in between). It flies straight at a constant speed, so this is all there is to it:
 /// whoever learns of a shot late (everyone but its shooter) can still put it where it really is.
-pub fn projectile_flown(projectile: &Projectile, tick: f32) -> f32 {
-    let steps = tick - projectile.spawn_tick as f32 + 1.0;
+pub fn projectile_flown(projectile: &Projectile, tick: TickTime) -> f32 {
+    let steps = (tick - projectile.spawn_tick as TickTime + 1.0) as f32;
     shot(projectile).speed * TICK_DT * steps
 }
 
 /// Where a projectile is at `tick`, on the gameplay plane: along its `dir`.
-pub fn projectile_pos(projectile: &Projectile, tick: f32) -> Vec2 {
+pub fn projectile_pos(projectile: &Projectile, tick: TickTime) -> Vec2 {
     projectile.origin + projectile.dir * projectile_flown(projectile, tick)
 }
 
@@ -74,14 +74,14 @@ pub fn projectile_pos(projectile: &Projectile, tick: f32) -> Vec2 {
 /// one (`Shot::falls`) flies along that line out to its range and gravity has it from there: on
 /// at its speed along the ground, dropping ever faster below the line (hold over for a mark
 /// past the range).
-pub fn projectile_height(projectile: &Projectile, tick: f32) -> f32 {
+pub fn projectile_height(projectile: &Projectile, tick: TickTime) -> f32 {
     let flown = projectile_flown(projectile, tick);
     SHOT_HEIGHT + projectile.lift + projectile.climb * flown - 0.5 * GRAVITY * projectile_falling(projectile, flown).powi(2)
 }
 
 /// How steeply a projectile flies at `tick`: how much it rises per meter ahead, as a tangent
 /// (negative falling): as aimed, and steeper down the longer a thrown one has flown.
-pub fn projectile_pitch(projectile: &Projectile, tick: f32) -> f32 {
+pub fn projectile_pitch(projectile: &Projectile, tick: TickTime) -> f32 {
     let shot = shot(projectile);
     let flown = projectile_flown(projectile, tick);
     projectile.climb - GRAVITY * projectile_falling(projectile, flown) / shot.speed
@@ -107,8 +107,8 @@ pub fn projectile_expired(map: &Map, pos: Vec2, projectile: &Projectile, tick: u
 /// The stretch a projectile flies on its way to `tick` from the tick before: where it is, and how
 /// high, at each end.
 fn last_stretch(projectile: &Projectile, tick: u32) -> ((Vec2, f32), (Vec2, f32)) {
-    let at = |tick: f32| (projectile_pos(projectile, tick), projectile_height(projectile, tick));
-    (at(tick as f32 - 1.0), at(tick as f32))
+    let at = |tick: TickTime| (projectile_pos(projectile, tick), projectile_height(projectile, tick));
+    (at(tick as TickTime - 1.0), at(tick as TickTime))
 }
 
 /// Where a projectile spent at `tick` (`projectile_expired`) ends: on or against what it met on
@@ -127,11 +127,11 @@ pub fn projectile_end(map: &Map, projectile: &Projectile, tick: u32) -> ShotEnd 
 /// When (a fractional tick) and where a projectile spent at `tick` met the map on its way there
 /// from the tick before (`Map::shot_end`); `None` for one spent in the air at its range. Its
 /// flight ends there: what lies on past it wasn't flown.
-pub fn projectile_met_map(map: &Map, projectile: &Projectile, tick: u32) -> Option<(f32, ShotEnd)> {
+pub fn projectile_met_map(map: &Map, projectile: &Projectile, tick: u32) -> Option<(TickTime, ShotEnd)> {
     let (a, b) = last_stretch(projectile, tick);
     let end = map.shot_end(a, b)?;
     let along = (end.at.distance(a.0) / a.0.distance(b.0).max(1e-6)).clamp(0.0, 1.0);
-    Some((tick as f32 - 1.0 + along, end))
+    Some((tick as TickTime - 1.0 + along as TickTime, end))
 }
 
 /// How far over a top a shot came down on `map_stands_before` looks from: the end lies right on
@@ -159,12 +159,12 @@ pub fn map_stands_before(map: &Map, end: &ShotEnd, middle: (Vec2, f32)) -> bool 
 /// into just past its closest pass. Swept, not
 /// spot-checked, so nothing fits between one tick's spot and the next however fast it flies.
 /// The tick it comes in reach, so several bodies on one stretch are met in the order flown.
-pub fn projectile_hits(projectile: &Projectile, (from, to): (f32, f32), (player_pos, feet, size): (Vec2, f32, f32)) -> Option<f32> {
+pub fn projectile_hits(projectile: &Projectile, (from, to): (TickTime, TickTime), (player_pos, feet, size): (Vec2, f32, f32)) -> Option<TickTime> {
     let radius = shot(projectile).radius;
     let (a, b) = (projectile_pos(projectile, from), projectile_pos(projectile, to));
     let span2 = a.distance_squared(b).max(1e-6);
     let along = ((player_pos - a).dot(b - a) / span2).clamp(0.0, 1.0);
-    let tick_at = |s: f32| from + (to - from) * s;
+    let tick_at = |s: f32| from + (to - from) * s as TickTime;
     let height = projectile_height(projectile, tick_at(along));
     let wide = crate::config::body_radius(size, height - feet) + radius;
     let apart2 = a.lerp(b, along).distance_squared(player_pos);

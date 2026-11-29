@@ -62,7 +62,7 @@ pub(super) fn move_projectiles(
 ) {
     let tick = timeline.tick().0;
     for (entity, mut pos, projectile, room) in &mut projectiles {
-        pos.0 = sim::projectile_pos(projectile, tick as f32);
+        pos.0 = sim::projectile_pos(projectile, tick as TickTime);
         if sim::projectile_expired(lobby.map(room), pos.0, projectile, tick) {
             commands.entity(entity).try_insert(Ending);
         }
@@ -125,14 +125,14 @@ pub(super) fn resolve_projectile_hits(
         // met stands between (a body close behind a thin wall is within a shot's width of its face).
         let map = lobby.map(room);
         let met_map = if ending { sim::projectile_met_map(map, projectile, now.0) } else { None };
-        let flew = (judged.as_ref().map_or(projectile.spawn_tick as f32 - 1.0, |j| j.0 as f32), met_map.map_or(now.0 as f32, |(at, _)| at));
+        let flew = (judged.as_ref().map_or(projectile.spawn_tick as TickTime - 1.0, |j| j.0 as TickTime), met_map.map_or(now.0 as TickTime, |(at, _)| at));
         match judged.as_mut() {
             Some(judged) => judged.0 = now.0,
             None => {
                 commands.entity(projectile_entity).try_insert(Judged(now.0));
             }
         }
-        let mut struck: Vec<(Entity, f32)> = targets
+        let mut struck: Vec<(Entity, TickTime)> = targets
             .iter()
             .filter_map(|(target, target_id, (target_room, target_team), target_pos, health, _, _, _, (sheltered, decoy, motion, target_class, elite))| {
                 if target_id.0 == projectile.owner

@@ -789,7 +789,7 @@ fn circle_wisps(
         for (n, wisp) in wisps.0.iter().enumerate() {
             if let Ok(mut transform) = transforms.get_mut(*wisp) {
                 let at = pos.0 + items::wisp_offset(now, n as u32, count, orbit);
-                let bob = 0.15 * (now * 0.3 + n as f32).sin();
+                let bob = 0.15 * ((now * 0.3).rem_euclid(std::f64::consts::TAU) as f32 + n as f32).sin();
                 transform.translation = to_world(at, 1.1 + bob);
                 if wake {
                     crate::fx::wisp_wake(&mut commands, &art, time.elapsed_secs(), transform.translation);
