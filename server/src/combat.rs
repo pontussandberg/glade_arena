@@ -421,7 +421,8 @@ pub(super) fn burn_rifts(
         let Some((entity, side)) = targets.iter().find(|(_, id, ..)| id.0 == owner).map(|(e, _, (room, team), ..)| (e, (*room, *team))) else { continue };
         let Ok(class) = classes.get(entity).copied() else { continue };
         let theirs: Vec<sim::Rift> = rifts.0.iter().filter(|(room, rift)| *room == side.0 && rift.owner == owner && rift.until > now).map(|(_, rift)| *rift).collect();
-        let (burn, leech) = (theirs[0].burn, theirs[0].leech);
+        // Its owner has gone to another room since: these burn no one, and close in their time.
+        let Some((burn, leech)) = theirs.first().map(|rift| (rift.burn, rift.leech)) else { continue };
         let map = lobby.map(&side.0);
         let burned = hit_foes(&mut commands, &mut log, now, &mut targets, (owner, class, "rift"), (side, Source::Passive), Blow::ability(burn, Chill::default()), |_, body| {
             theirs.iter().any(|rift| rift.holds(map, body, now))
