@@ -678,7 +678,8 @@ impl Map {
     }
 
     fn index(&self, t: IVec2) -> Option<usize> {
-        let u = t + self.size / 2;
+        // Saturating: a tile as far off as a number goes (`tile_of` a huge point) is off the grid, not an overflow.
+        let u = t.saturating_add(self.size / 2);
         (u.x >= 0 && u.y >= 0 && u.x < self.size.x && u.y < self.size.y).then(|| (u.y * self.size.x + u.x) as usize)
     }
 
