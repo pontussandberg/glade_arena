@@ -18,9 +18,27 @@ const TAKE_PATH: &str = "recordings/practice-bot.ron";
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Take {
     pub(crate) map: MapId,
+    #[serde(with = "class_by_key")]
     pub(crate) class: ClassId,
     pub(crate) start: Vec2,
     pub(crate) ticks: Vec<PlayerInput>,
+}
+
+/// A take's class, kept by its key in the class file (as the leaderboards keep theirs), not its
+/// place there: a place is whatever stands in it now, and after the heroes changed a take would
+/// play back as another class. One whose hero is gone, or was saved by place, doesn't read.
+mod class_by_key {
+    use arena_shared::classes::ClassId;
+    use serde::{Deserialize as _, Deserializer, Serializer, de::Error as _};
+
+    pub(super) fn serialize<S: Serializer>(class: &ClassId, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&class.def().id)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<ClassId, D::Error> {
+        let key = String::deserialize(from)?;
+        ClassId::by_key(&key).and_then(ClassId::pickable).ok_or_else(|| D::Error::custom("no such hero"))
+    }
 }
 
 /// Server-only: this player's inputs are being recorded (`record_inputs`); where the take began
@@ -94,14 +112,9 @@ fn save(take: Take) {
 /// The saved take, if there's one to be read.
 pub(crate) fn load_take() -> Result<Take, &'static str> {
     let text = std::fs::read_to_string(TAKE_PATH).map_err(|_| "No take saved: record one first")?;
-    let take: Take = ron::from_str(&text).map_err(|_| "The saved take couldn't be read")?;
+    let take: Take = ron::from_str(&text).map_err(|_| "The saved take couldn't be read: record a new one")?;
     if take.ticks.is_empty() {
         return Err("The saved take is empty");
-    }
-    // Its class is a place in the class file as it was when recorded: one that's no longer a hero
-    // (or no longer there at all) isn't played back as whatever stands there now.
-    if take.class.pickable().is_none() || !take.start.is_finite() {
-        return Err("The saved take is from an older version: record a new one");
     }
     Ok(take)
 }
