@@ -12,7 +12,7 @@
 use arena_shared::classes::ClassId;
 use arena_shared::config::{ACTION_LOOK_HEIGHT, ACTION_SHOULDER};
 use arena_shared::protocol::{Motion, PlayerId};
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::{AccumulatedMouseScroll, MouseMotion, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
@@ -33,8 +33,10 @@ const PITCH_RANGE: (f32, f32) = (-0.35, 1.1);
 const FIRST_PERSON_PITCH: (f32, f32) = (-1.3, 1.3);
 /// At the usual sensitivity (`Settings::sensitivity` scales it).
 const TURN_SPEED: f32 = 0.005;
-/// A mouse movement bigger than this in one frame (pixels) is no hand's: the browser's pointer
-/// lock throws one now and then on a fast swing, and taking it would spin the camera round.
+/// A single mouse movement bigger than this (pixels) is no hand's: the browser's pointer lock
+/// throws one now and then on a fast swing, and taking it would spin the camera round. Each
+/// movement is judged on its own, not a frame's worth of them together: a long frame gathers a
+/// fast turn's many small movements, which add up to more than this and are all the hand's.
 const MOUSE_GLITCH_PX: f32 = 300.0;
 const KEY_TURN: f32 = 2.0;
 const KEY_ZOOM: f32 = 4.0;
@@ -423,7 +425,7 @@ fn follow_camera(
     // Written only on wasm: the browser's own ESC is pressed into it.
     #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))] mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
+    mut motions: MessageReader<MouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     hud: Query<
         (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
@@ -474,7 +476,7 @@ fn follow_camera(
     }
     let turn = TURN_SPEED * settings.sensitivity;
     let pitch_range = if mode.first_person { FIRST_PERSON_PITCH } else { PITCH_RANGE };
-    let delta = if motion.delta.length() > MOUSE_GLITCH_PX { Vec2::ZERO } else { motion.delta };
+    let delta: Vec2 = motions.read().map(|motion| motion.delta).filter(|moved| moved.length() <= MOUSE_GLITCH_PX).sum();
     if mode.locked {
         if delta != Vec2::ZERO {
             mode.orbit.turn(delta * turn, pitch_range);
@@ -485,13 +487,13 @@ fn follow_camera(
     }
     if !mode.locked && mouse.pressed(MouseButton::Right) {
         let was_turning = mode.turning();
-        mode.dragged += motion.delta.length();
+        mode.dragged += delta.length();
         if mode.turning() {
             if !was_turning {
                 cursor.visible = false;
                 cursor.grab_mode = CursorGrabMode::Locked;
             }
-            mode.orbit.turn(motion.delta * turn, pitch_range);
+            mode.orbit.turn(delta * turn, pitch_range);
         }
     }
     if !mode.locked && mouse.just_released(MouseButton::Right) && mode.turning() {
