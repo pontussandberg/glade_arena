@@ -5,7 +5,7 @@
 use super::*;
 
 use crate::plain::PlainMaterial;
-use crate::swish::noise;
+use crate::swish::{SHED_BACKLOG, noise};
 
 /// Drops dripping off a primed blade: how many a second, how hard they're pulled down (m/s²), how
 /// long each lasts (seconds, least and most), how big (meters, least and most), how drawn out
@@ -73,12 +73,6 @@ pub(super) fn shed_drips(
         }
     }
 }
-
-/// How far behind (seconds) a shedder's clock may be and still be caught up drop by drop. One
-/// starts at nought and is only set to now on a frame it isn't shedding: a fighter or shot that
-/// sheds from the first frame it's seen would otherwise shed all the game's time so far at once.
-/// And a long frame sheds no more than this much either.
-pub(crate) const SHED_BACKLOG: f32 = 0.1;
 
 /// A primed javelin in flight (`Projectile::crit`): it drips as it goes, from where it's drawn
 /// (`render::add_visuals` gives it this), so its drops fall behind it along its flight. When
