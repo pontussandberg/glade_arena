@@ -257,7 +257,9 @@ fn type_name(
                 home.name.pop();
             }
             // Still typing (so the Enter isn't also taken for practice), until we're in the lobby.
-            Key::Enter if home.valid() => create(&home, &mut sender),
+            // Once per press: held, the key repeats, and each one would leave the room just made
+            // and make another.
+            Key::Enter if home.valid() && !key.repeat => create(&home, &mut sender),
             Key::Enter => {}
             _ => {
                 if let Some(text) = &key.text {
