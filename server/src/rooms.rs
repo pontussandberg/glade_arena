@@ -1474,6 +1474,8 @@ fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>,
     let link = trigger.entity;
     leave(&mut lobby, &mut ctx, link);
     if let Some(guest) = lobby.guests.remove(&link) {
+        // Gone, it names no score (its leaving may just have scored its run): not kept for good.
+        lobby.naming.remove(&guest.id);
         info!(guest = guest.id, name = guest.name, "guest left");
     }
 }
