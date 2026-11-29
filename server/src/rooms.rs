@@ -73,7 +73,6 @@ pub struct RoomsPlugin;
 impl Plugin for RoomsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Lobby>();
-        app.init_resource::<Fielded>();
         if !app.world().contains_resource::<AfkTimeout>() {
             app.insert_resource(AfkTimeout(AFK_TIMEOUT));
         }
@@ -81,7 +80,7 @@ impl Plugin for RoomsPlugin {
         app.add_systems(
             Update,
             // A class picked with a request (practice, the way in) is known when it's handled.
-            (forget_fielded, greet, handle_class_choices, handle_requests, take_out_idle, send_updates, end_lingering).chain().in_set(RoomSystems),
+            (greet, handle_class_choices, handle_requests, take_out_idle, send_updates, end_lingering).chain().in_set(RoomSystems),
         );
         app.add_systems(FixedUpdate, note_activity);
     }
@@ -150,6 +149,10 @@ struct Guest {
     satchel: Satchel,
     /// Ready for their room's leader to start (in its lobby, before the start).
     ready: bool,
+    /// Their fighter, while it's in the arena. Kept here, not asked of the world: spawning and
+    /// removing one are commands, done after the system asking, and a second message handled in
+    /// the same run would see the world as it was before the first.
+    fighter: Option<Entity>,
     /// The entry on the leaderboards they may still name: which run (its index there) and which
     /// of its fighters they are.
     naming: Option<(usize, usize)>,
@@ -220,6 +223,11 @@ impl Lobby {
     /// Which map `room` plays on.
     pub(crate) fn map_id(&self, room: &InRoom) -> MapId {
         self.rooms.get(&room.key).map_or(MapId::default(), |r| r.map)
+    }
+
+    /// `link`'s fighter, if it's in the arena.
+    fn fighter(&self, link: Entity) -> Option<Entity> {
+        self.guests.get(&link).and_then(|guest| guest.fighter)
     }
 
     /// Whether `room` is someone's practice.
@@ -521,24 +529,10 @@ impl Lobby {
     }
 }
 
-/// Whose fighter was spawned (which) or sent off (`None`) this frame, by link. Both are commands,
-/// done once the systems here have run: till then the world still shows what was before, and a
-/// second message from the same link in the same frame (a click sent twice, arriving together
-/// after a lost packet) would act on that: enter the arena twice, or leave a room without the
-/// fighter it had just been given, which then stood on in a room that was gone.
-#[derive(Resource, Default)]
-struct Fielded(HashMap<Entity, Option<Entity>>);
-
-/// A new frame: last frame's commands are done, and the world shows it all.
-fn forget_fielded(mut fielded: ResMut<Fielded>) {
-    fielded.0.clear();
-}
-
 /// What handling a request needs besides the lobby.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Ctx<'w, 's> {
     commands: Commands<'w, 's>,
-    fielded: ResMut<'w, Fielded>,
     time: Res<'w, Time<Real>>,
     timeline: Res<'w, LocalTimeline>,
     players: Query<'w, 's, (Entity, &'static ControlledBy, &'static Pos, &'static ClassId), With<PlayerId>>,
@@ -558,33 +552,10 @@ impl Ctx<'_, '_> {
         }
     }
 
-    /// `link`'s fighter, as of this frame's spawns and send-offs too (`Fielded`).
-    fn player_of(&self, link: Entity) -> Option<Entity> {
-        match self.fielded.0.get(&link) {
-            Some(fielded) => *fielded,
-            None => self.players.iter().find(|(_, c, ..)| c.owner == link).map(|(player, ..)| player),
-        }
-    }
-
-    /// Where `link`'s fighter is, and what it fights as, if it's in the arena (one spawned this
-    /// frame isn't anywhere yet).
-    fn fighter_of(&self, link: Entity) -> Option<(Vec2, ClassId)> {
-        let fighter = self.player_of(link)?;
-        self.players.get(fighter).ok().map(|(_, _, pos, class)| (pos.0, *class))
-    }
-
-    /// `link`'s fighter enters the arena.
-    fn field(&mut self, link: Entity, id: PeerId, class: ClassId, room: InRoom, team: Team) {
-        let fighter = spawn_player(&mut self.commands, link, id, class, room, team);
-        self.fielded.0.insert(link, Some(fighter));
-    }
-
-    /// `link`'s fighter, if it has one, goes. Whether it had one.
-    fn send_off(&mut self, link: Entity) -> bool {
-        let Some(fighter) = self.player_of(link) else { return false };
-        self.commands.entity(fighter).try_despawn();
-        self.fielded.0.insert(link, None);
-        true
+    /// Where a fighter is, and what it fights as (one spawned by a command not yet done isn't
+    /// anywhere yet).
+    fn fighter_of(&self, fighter: Option<Entity>) -> Option<(Vec2, ClassId)> {
+        self.players.get(fighter?).ok().map(|(_, _, pos, class)| (pos.0, *class))
     }
 
     /// The server's tick.
@@ -634,6 +605,7 @@ fn greet(
                 zombie_kills: 0,
                 satchel: Satchel::default(),
                 ready: false,
+                fighter: None,
                 naming: None,
             });
             ctx.send(link, LobbyEvent::Welcome { guest_id: id, name });
@@ -798,7 +770,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             let key = room_key.ok_or("You're not in a room")?;
             lobby.guests.get_mut(&link).expect("checked").playing = false;
             lobby.rooms.get_mut(&key).expect("in it").changed = true;
-            if ctx.send_off(link) {
+            if send_off(lobby, ctx, link) {
                 info!(room = key.0, guest = lobby.guests[&link].id, "back to the lobby");
             }
         }
@@ -879,7 +851,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             lobby.guests.get_mut(&link).expect("checked").team = team;
             lobby.rooms.get_mut(&key).expect("checked").changed = true;
             // Mid-match: switch sides at once.
-            if let Some(player) = ctx.player_of(link) {
+            if let Some(player) = lobby.fighter(link) {
                 ctx.commands.entity(player).try_insert(Team(team));
             }
         }
@@ -924,7 +896,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             // room for one, reached from it (wider than deep: in rows), each `ZOMBIE_SPACING` from
             // the next and as far from anyone there already (us, dummies, a horde placed before);
             // on the spot itself where there are none.
-            let toward = ctx.fighter_of(link).and_then(|(pos, _)| (pos - at).try_normalize()).unwrap_or(Vec2::Y);
+            let toward = ctx.fighter_of(lobby.fighter(link)).and_then(|(pos, _)| (pos - at).try_normalize()).unwrap_or(Vec2::Y);
             let (side, back) = (toward.perp() * ZOMBIE_SPACING, -toward * ZOMBIE_SPACING);
             let there: Vec<Vec2> = ctx.fighters.iter().filter(|(r, _)| r.key == key).map(|(_, pos)| pos.0).collect();
             let mut places: Vec<IVec2> = (-ZOMBIE_REACH..=ZOMBIE_REACH).flat_map(|j| (-ZOMBIE_REACH..=ZOMBIE_REACH).map(move |i| IVec2::new(i, j))).collect();
@@ -945,7 +917,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             if !lobby.rooms[&key].practice {
                 return Err("Recording a take is for practice");
             }
-            let player = ctx.player_of(link).ok_or("You're not in the arena")?;
+            let player = lobby.fighter(link).ok_or("You're not in the arena")?;
             match on {
                 true => {
                     ctx.commands.entity(player).try_remove::<crate::replays::StopRecording>().try_insert(crate::replays::Recording::default());
@@ -982,7 +954,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             if !haste.is_finite() {
                 return Err("That's no attack speed");
             }
-            let player = ctx.player_of(link).ok_or("You're not in the arena")?;
+            let player = lobby.fighter(link).ok_or("You're not in the arena")?;
             let (least, most) = PracticeHaste::RANGE;
             ctx.commands.entity(player).try_insert(PracticeHaste(haste.clamp(least, most)));
         }
@@ -991,7 +963,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             if !lobby.rooms[&key].practice {
                 return Err("No cooldowns is for practice");
             }
-            let player = ctx.player_of(link).ok_or("You're not in the arena")?;
+            let player = lobby.fighter(link).ok_or("You're not in the arena")?;
             // (No `try_` form of `entry`: quietly nothing if the fighter's gone by then, as the rest here.)
             ctx.commands.entity(player).queue_silenced(move |mut fighter: EntityWorldMut| {
                 if let Some(mut cooldowns) = fighter.get_mut::<Cooldowns>() {
@@ -1004,7 +976,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             if !lobby.rooms[&key].practice {
                 return Err("Respawning at once is for practice");
             }
-            let player = ctx.player_of(link).ok_or("You're not in the arena")?;
+            let player = lobby.fighter(link).ok_or("You're not in the arena")?;
             ctx.commands.entity(player).try_insert(crate::spawning::RespawnNow);
         }
         RoomRequest::Buy(item) => {
@@ -1176,7 +1148,7 @@ fn switch_map(lobby: &mut Lobby, ctx: &mut Ctx, key: RoomKey, map: MapId) {
         ctx.commands.entity(zombie).try_despawn();
     }
     for &member in &room.members {
-        if let Some(player) = ctx.player_of(member) {
+        if let Some(player) = lobby.guests.get(&member).and_then(|guest| guest.fighter) {
             ctx.commands.entity(player).try_insert(NeedsSpawnPoint);
         }
     }
@@ -1199,7 +1171,7 @@ fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result
         return Err("The shop is open while a match is on");
     }
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
-    let (pos, class) = ctx.fighter_of(link).ok_or("You're not in the arena")?;
+    let (pos, class) = ctx.fighter_of(lobby.fighter(link)).ok_or("You're not in the arena")?;
     if pos.distance(shop) > SHOP_RADIUS + 0.5 {
         return Err("Walk up to the merchant to trade");
     }
@@ -1273,14 +1245,20 @@ fn enter_arena(lobby: &mut Lobby, ctx: &mut Ctx, link: Entity) {
         return;
     }
     let room = &lobby.rooms[&key];
-    if !room.started || ctx.player_of(link).is_some() {
+    if !room.started || guest.fighter.is_some() {
         return;
     }
     guest.satchel.refund_unfit(class);
     info!(room = key.0, guest = guest.id, class = class.def().name, "entered the arena");
     let in_room = room.in_room(key);
-    let (id, team) = (guest.peer, Team(guest.team));
-    ctx.field(link, id, class, in_room, team);
+    guest.fighter = Some(spawn_player(&mut ctx.commands, link, guest.peer, class, in_room, Team(guest.team)));
+}
+
+/// `link`'s fighter, if it has one, goes. Whether it had one.
+fn send_off(lobby: &mut Lobby, ctx: &mut Ctx, link: Entity) -> bool {
+    let Some(fighter) = lobby.guests.get_mut(&link).and_then(|guest| guest.fighter.take()) else { return false };
+    ctx.commands.entity(fighter).try_despawn();
+    true
 }
 
 /// Out of their room, if they're in one: their fighter goes, and so does the room if it's
@@ -1292,7 +1270,7 @@ fn leave(lobby: &mut Lobby, ctx: &mut Ctx, link: Entity) -> bool {
     guest.playing = false;
     guest.satchel = Satchel::default();
     let id = guest.id;
-    ctx.send_off(link);
+    send_off(lobby, ctx, link);
     // Still sent the room's news a moment: what goes as they leave goes from their screen too.
     let until = ctx.now() + LINGER_TICKS;
     lobby.list_changed = true;
@@ -1347,7 +1325,7 @@ fn handle_class_choices(
             guest.active_at = now;
             let again = guest.class == Some(class);
             guest.class = Some(class);
-            let (id, team, key) = (guest.peer, guest.team, guest.room);
+            let (id, team, key, fielded) = (guest.peer, guest.team, guest.room, guest.fighter.is_some());
             if let Some(key) = key
                 && let Some(room) = lobby.rooms.get_mut(&key)
             {
@@ -1356,11 +1334,12 @@ fn handle_class_choices(
                 // one spawns as the pick (`enter_arena` only dresses the empty-handed). Only a
                 // new pick: the client repeats its choice after every respawn, and respawning
                 // for the repeat would respawn forever.
-                if room.practice && room.started && !again && ctx.player_of(link).is_some() {
+                if room.practice && room.started && !again && fielded {
                     let in_room = room.in_room(key);
                     lobby.guests.get_mut(&link).expect("there").satchel.refund_unfit(class);
-                    ctx.send_off(link);
-                    ctx.field(link, id, class, in_room, Team(team));
+                    send_off(&mut lobby, &mut ctx, link);
+                    let fighter = spawn_player(&mut ctx.commands, link, id, class, in_room, Team(team));
+                    lobby.guests.get_mut(&link).expect("there").fighter = Some(fighter);
                     info!(room = key.0, class = class.def().name, "practice re-pick");
                     continue;
                 }

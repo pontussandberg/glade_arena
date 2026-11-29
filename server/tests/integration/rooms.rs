@@ -269,10 +269,8 @@ fn a_password_keeps_a_lobby_to_those_who_know_it() {
     g.until(Duration::from_secs(5), "B in", |g| g.room(0).is_some_and(|r| r.members.len() == 2));
 }
 
-/// A request sent twice at once (a click repeated, both arriving in one frame after a lost
-/// packet) still leaves one fighter, in the room its player is in: the second is handled before
-/// the first's fighter is in the world, and neither enters twice nor leaves it behind in the
-/// room the second closed.
+/// A request sent twice at once still leaves one fighter, in the room its player is in: the
+/// second is handled before the first's fighter is in the world.
 #[test]
 fn a_request_sent_twice_at_once_fields_one_fighter() {
     let mut g = guests(5903, &["revenant", "javelinist"], |_| {});
@@ -288,9 +286,8 @@ fn a_request_sent_twice_at_once_fields_one_fighter() {
     assert_eq!(theirs.len(), 1, "one fighter for A: {theirs:?}");
     // And it's the one its player walks: an order reaches it.
     let before = player::<Pos>(&mut g.server, A).unwrap();
-    g.clients[0].world_mut().resource_mut::<arena_client::DesiredInput>().0.walk = Vec2::X;
     g.until(Duration::from_secs(5), "A's fighter walking", |g| {
-        g.clients[0].world_mut().resource_mut::<arena_client::DesiredInput>().0.walk = Vec2::X;
+        edit_input(&mut g.clients[0], |input| input.walk = Vec2::X);
         player::<Pos>(&mut g.server, A).is_some_and(|pos| pos.0.distance(before.0) > 0.5)
     });
 
