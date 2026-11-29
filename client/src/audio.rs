@@ -439,7 +439,7 @@ fn footstep_sounds(
 ) {
     use arena_shared::map::{Map, Tile};
     for (pos, class, is_me, footfalls) in &steps {
-        // A figure just given its count has taken no step (a pack come into view all stepped at once).
+        // A figure just given its count has taken no step.
         if footfalls.is_added() {
             continue;
         }
