@@ -13,7 +13,7 @@ pub(super) fn identity(app: &mut App, certificate: Certificate) -> Identity {
         Certificate::SelfSigned { digest_out } => self_signed(digest_out),
         Certificate::Pem { cert, key } => {
             let identity = load_pem(&cert, &key);
-            app.insert_resource(CertificateFile { loaded: modified(&cert), path: cert });
+            app.insert_resource(CertificateFile { loaded: modified(&cert), contents: std::fs::read(&cert).ok(), path: cert });
             app.add_systems(Update, restart_on_renewal);
             identity
         }
@@ -23,11 +23,12 @@ pub(super) fn identity(app: &mut App, certificate: Certificate) -> Identity {
 /// How often to check whether the certificate was renewed.
 const CERT_CHECK_EVERY: Duration = Duration::from_secs(600);
 
-/// The certificate file the server runs on, and when it was last modified as loaded.
+/// The certificate file the server runs on: when it was last modified, and what it held, as loaded.
 #[derive(Resource)]
 struct CertificateFile {
     path: PathBuf,
     loaded: Option<std::time::SystemTime>,
+    contents: Option<Vec<u8>>,
 }
 
 fn self_signed(digest_out: Option<PathBuf>) -> Identity {
@@ -67,18 +68,26 @@ fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Exits when the certificate file changes, to be restarted with it (see `Certificate::Pem`).
+/// Exits when the certificate file holds a new certificate, to be restarted with it (see
+/// `Certificate::Pem`). The same one written again (a copy made on a timer gives the file a new
+/// time each run) is no renewal, and neither is a file that can't be read just now.
 fn restart_on_renewal(
     time: Res<Time<Real>>,
     mut next: Local<Duration>,
-    file: Res<CertificateFile>,
+    mut file: ResMut<CertificateFile>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if time.elapsed() < *next {
         return;
     }
     *next = time.elapsed() + CERT_CHECK_EVERY;
-    if modified(&file.path) != file.loaded {
+    let now = modified(&file.path);
+    if now == file.loaded {
+        return;
+    }
+    let Ok(contents) = std::fs::read(&file.path) else { return };
+    file.loaded = now;
+    if file.contents.as_ref() != Some(&contents) {
         info!(target: "arena_server", cert = %file.path.display(), "the TLS certificate was renewed; exiting to restart with it");
         exit.write(AppExit::Success);
     }

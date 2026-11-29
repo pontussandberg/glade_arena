@@ -117,6 +117,8 @@ cat > /usr/local/bin/arena-cert-sync <<EOF
 set -e
 src="$CADDY_CERTS/$DOMAIN"
 [ -f "\$src/$DOMAIN.crt" ] && [ -f "\$src/$DOMAIN.key" ] || exit 0
+# The same ones as last time: nothing to copy (the timer runs this daily).
+cmp -s "\$src/$DOMAIN.crt" "$STATE_DIR/tls/cert.pem" && cmp -s "\$src/$DOMAIN.key" "$STATE_DIR/tls/key.pem" && exit 0
 install -o $APP_USER -g $APP_USER -m 600 "\$src/$DOMAIN.key" "$STATE_DIR/tls/key.pem.new"
 install -o $APP_USER -g $APP_USER -m 644 "\$src/$DOMAIN.crt" "$STATE_DIR/tls/cert.pem.new"
 # The key first: the server goes by the certificate file.
