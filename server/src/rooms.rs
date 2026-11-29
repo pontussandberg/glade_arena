@@ -535,7 +535,7 @@ struct Ctx<'w, 's> {
     commands: Commands<'w, 's>,
     time: Res<'w, Time<Real>>,
     timeline: Res<'w, LocalTimeline>,
-    players: Query<'w, 's, (Entity, &'static ControlledBy, &'static Pos, &'static ClassId), With<PlayerId>>,
+    players: Query<'w, 's, (Entity, &'static ControlledBy, &'static Pos, &'static ClassId, Has<crate::Dead>), With<PlayerId>>,
     projectiles: Query<'w, 's, (Entity, &'static InRoom), With<Projectile>>,
     /// Everything in a room: its fighters, monsters, decoys, shots, effects, pickups, gates.
     in_rooms: Query<'w, 's, (Entity, &'static InRoom)>,
@@ -555,7 +555,12 @@ impl Ctx<'_, '_> {
     /// Where a fighter is, and what it fights as (one spawned by a command not yet done isn't
     /// anywhere yet).
     fn fighter_of(&self, fighter: Option<Entity>) -> Option<(Vec2, ClassId)> {
-        self.players.get(fighter?).ok().map(|(_, _, pos, class)| (pos.0, *class))
+        self.players.get(fighter?).ok().map(|(_, _, pos, class, _)| (pos.0, *class))
+    }
+
+    /// Whether a fighter is down or dead (lying where it fell till it's back up).
+    fn fallen(&self, fighter: Option<Entity>) -> bool {
+        fighter.and_then(|fighter| self.players.get(fighter).ok()).is_some_and(|(.., fallen)| fallen)
     }
 
     /// The server's tick.
@@ -1164,7 +1169,8 @@ fn mode_team(mode: Mode, n: usize) -> u8 {
     }
 }
 
-/// Whether `link` may trade now: in a run, their fighter by the shopkeeper. What it fights as.
+/// Whether `link` may trade now: in a run, their fighter on its feet by the shopkeeper. What it
+/// fights as.
 fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result<ClassId, &'static str> {
     let room = &lobby.rooms[&key];
     if !room.practice && !(room.started && if room.mode.pve() { room.live_run().is_some() } else { room.hunting() }) {
@@ -1172,6 +1178,9 @@ fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result
     }
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
     let (pos, class) = ctx.fighter_of(lobby.fighter(link)).ok_or("You're not in the arena")?;
+    if ctx.fallen(lobby.fighter(link)) {
+        return Err("You can't trade while you're down");
+    }
     if pos.distance(shop) > SHOP_RADIUS + 0.5 {
         return Err("Walk up to the merchant to trade");
     }
