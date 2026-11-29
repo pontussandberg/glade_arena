@@ -192,6 +192,9 @@ struct Room {
     things: Vec<Entity>,
     /// Target dummies, in the order they were placed (practice only).
     dummies: Vec<Entity>,
+    /// Zombies asked for this tick (which, how many): they're spawned by commands, so not yet in
+    /// the world to be counted against `MAX_ROOM_MONSTERS` by the next request the same tick.
+    placing: (u32, usize),
     /// Kills that win its match; `None`: it never ends (practice, quick join).
     goal: Option<u32>,
     /// Each team's kills (`TEAMS` order), in teams.
@@ -660,6 +663,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
     match request {
         RoomRequest::Create { name, mode, map, password } => {
             let name = clean_room_name(&name).ok_or("Give the room a name")?;
+            room_to_spare(lobby, link)?;
             leave(lobby, ctx, link);
             // Each mode on its own maps (`Mode::maps`).
             let map = mode.fit_map(map);
@@ -717,6 +721,9 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             if room_key.is_some() && room_key == found {
                 return Ok(());
             }
+            if found.is_none() {
+                room_to_spare(lobby, link)?;
+            }
             leave(lobby, ctx, link);
             let key = match found {
                 Some(key) => key,
@@ -747,6 +754,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             join(lobby, ctx, link, key)?;
         }
         RoomRequest::Practice(map) => {
+            room_to_spare(lobby, link)?;
             leave(lobby, ctx, link);
             let key = create(lobby, allocator, ctx, link, "Practice".into(), Mode::Ffa, map);
             let room = lobby.rooms.get_mut(&key).expect("just made");
@@ -757,6 +765,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             join(lobby, ctx, link, key)?;
         }
         RoomRequest::PlaySolo => {
+            room_to_spare(lobby, link)?;
             leave(lobby, ctx, link);
             let first = first_name(&lobby.guests[&link].name).to_string();
             let key = create(lobby, allocator, ctx, link, format!("{first}'s run"), Mode::Waves, Mode::Waves.maps()[0]);
@@ -924,7 +933,19 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             let open = places.into_iter().map(|k| at + side * k.x as f32 + back * k.y as f32).filter(|spot| {
                 map.walkable_at(*spot) && map.line_walkable(at, *spot) && there.iter().all(|other| other.distance(*spot) >= ZOMBIE_SPACING)
             });
-            for spot in open.chain(std::iter::repeat(at)).take(count as usize) {
+            // No more than a room holds, counting those asked for earlier this tick.
+            let standing = ctx.zombies.iter().filter(|(_, r, _)| r.key == key).count();
+            let now = ctx.now();
+            let room = lobby.rooms.get_mut(&key).expect("in it");
+            if room.placing.0 != now {
+                room.placing = (now, 0);
+            }
+            let count = (count as usize).min(MAX_ROOM_MONSTERS.saturating_sub(standing + room.placing.1));
+            if count == 0 {
+                return Err("That's as many as a room holds");
+            }
+            room.placing.1 += count;
+            for spot in open.chain(std::iter::repeat(at)).take(count) {
                 let zombie = crate::zombies::spawn_zombie(&mut ctx.commands, lobby.next_local(), in_room, spot);
                 // Sent to clients from the start: placed already, they skip `place_players`, where
                 // others start being sent.
@@ -1078,6 +1099,18 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
 
 /// The most target dummies a practice room may have.
 const MAX_DUMMIES: usize = 12;
+/// The most rooms there are at once, and the most monsters in one. Every room is run by the one
+/// loop, so what one holds is taken from all of them: these keep any one player's asking (a
+/// room each from many connections, a horde in practice) from slowing everyone's game.
+const MAX_ROOMS: usize = 20;
+const MAX_ROOM_MONSTERS: usize = 200;
+
+/// Whether there's a room to spare for `link` to make one: fewer than `MAX_ROOMS`, or they're
+/// alone in theirs (it closes as they leave it for the new one).
+fn room_to_spare(lobby: &Lobby, link: Entity) -> Result<(), &'static str> {
+    let alone_in_theirs = lobby.guests.get(&link).and_then(|guest| guest.room).and_then(|key| lobby.rooms.get(&key)).is_some_and(|room| room.members.len() == 1);
+    if lobby.rooms.len() < MAX_ROOMS || alone_in_theirs { Ok(()) } else { Err("The server has no room to spare: join one, or try again soon") }
+}
 
 /// What a room's `n`th dummy fights as: each class in turn.
 fn dummy_class(n: usize) -> ClassId {
@@ -1126,6 +1159,7 @@ fn create(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, leade
         members: Vec::new(),
         things,
         dummies: Vec::new(),
+        placing: (0, 0),
         goal: None,
         team_kills: [0; 2],
         winner: None,
