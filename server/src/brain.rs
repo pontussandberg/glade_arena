@@ -91,6 +91,8 @@ pub(crate) struct Fields(HashMap<RoomKey, (u32, Vec<IVec2>, FlowField)>);
 
 /// How far a mortar throws.
 const MORTAR_REACH: f32 = 14.0;
+/// How near its prey must be, and in sight, for a summoner to call its own up.
+const SUMMON_REACH: f32 = 14.0;
 
 /// Where a volley of `count` shells comes down: the first right on `target`, the rest round it
 /// `scatter` out (from `angle`), evenly as far as open ground allows, each on a spot of its own: one
@@ -283,7 +285,8 @@ pub(super) fn think(
                     deeds.0.push(Deed::Burst { by, entity, at: pos.0, radius: *radius, damage: mighty(*damage, might), color: *color });
                 }
                 Trick::Burst { .. } => {}
-                Trick::Summon { class: kind, count, max, .. } => {
+                // Only with prey near and in sight, as its other attacks are: not across the map.
+                Trick::Summon { class: kind, count, max, .. } if sees && dist < SUMMON_REACH => {
                     fired = true;
                     let up = raised_count.get(&entity).copied().unwrap_or(0);
                     if up < *max
@@ -293,12 +296,18 @@ pub(super) fn think(
                         deeds.0.push(Deed::Summon { room: *room, class: kind, count, at: pos.0, might, raiser: entity });
                     }
                 }
+                Trick::Summon { .. } => {}
                 Trick::Mend { radius, amount, .. } => {
                     fired = true;
                     deeds.0.push(Deed::Mend { room: *room, at: pos.0, radius: *radius, amount: *amount });
                 }
                 Trick::Ring { count, .. } | Trick::Fan { count, .. } => {
                     let Some(shot) = def.attack.kind.shot().filter(|_| *count > 0) else { continue };
+                    // A ring goes out every way, so it's held till there's prey it could reach and
+                    // see (a fan is thrown at its prey already).
+                    if matches!(trick, Trick::Ring { .. }) && !(sees && dist <= shot.edge_reach()) {
+                        continue;
+                    }
                     fired = true;
                     let (from, step) = match trick {
                         Trick::Fan { spread, .. } => (to.to_angle() - spread / 2.0, spread / count.saturating_sub(1).max(1) as f32),
