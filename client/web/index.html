@@ -78,9 +78,21 @@
       loader.addEventListener('transitionend', () => loader.remove(), { once: true });
       document.getElementById('game').focus();
     };
-    // A panic after start (the game logs it and stops) would leave the loader up forever.
+    // A panic while starting (the game logs it and stops) would leave the loader up forever. One
+    // once the game is up stops it on the frame it was drawing, which looks like lag: the loader
+    // comes back over it to say so. Only for the game's own trap (a panic ends in one), not any
+    // error on the page.
+    const isGameTrap = (e) => e.error instanceof WebAssembly.RuntimeError;
     window.addEventListener('error', (e) => {
-      if (!ready && !isBevyControlFlow(e.message)) fail(e.message);
+      if (isBevyControlFlow(e.message)) return;
+      if (!ready) return fail(e.message);
+      if (failed || !isGameTrap(e)) return;
+      failed = true;
+      phase.textContent = 'The game crashed. Reload the page to play on.';
+      amount.textContent = '';
+      loader.classList.remove('done');
+      loader.classList.add('failed');
+      document.body.append(loader);
     });
 
     // How long after the game starts the loader goes even if the game never says it's ready.
