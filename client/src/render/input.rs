@@ -146,6 +146,15 @@ pub(super) fn read_local_input(
 
 /// What a cast of `kind` is aimed with, aiming `aim`: a dash's aim reaches its whole distance
 /// (`DashDef::length`); the rest, the aim as it is.
+/// The window losing focus lets every mouse button go. Let go over another window, a button's
+/// release never reaches us (keys are let go on losing focus already; buttons aren't), and it
+/// would stay held: attacking on, a shot kept drawn, till the next click in the game.
+pub(super) fn let_go_on_blur(mut focus: MessageReader<bevy::window::WindowFocused>, mut mouse: ResMut<ButtonInput<MouseButton>>) {
+    if focus.read().any(|window| !window.focused) {
+        mouse.release_all();
+    }
+}
+
 fn cast_aim(kind: &AbilityKind, aim: Vec2) -> Vec2 {
     match kind {
         AbilityKind::Dash(dash) => aim.normalize_or(Vec2::Y) * (dash.distance + PLAYER_RADIUS),

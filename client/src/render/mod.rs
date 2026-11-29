@@ -72,6 +72,7 @@ impl Plugin for RenderPlugin {
         ));
         app.insert_resource(ControlsOpen(load_setting(CONTROLS_KEY).as_deref() == Some("open")));
         app.add_systems(Startup, setup_scene);
+        app.add_systems(PreUpdate, input::let_go_on_blur.after(bevy::input::InputSystems));
         // Right after the network's updates are in, before anything this frame reads positions.
         app.init_resource::<crate::feedback::LatestClock>();
         app.add_systems(
