@@ -269,6 +269,40 @@ fn a_password_keeps_a_lobby_to_those_who_know_it() {
     g.until(Duration::from_secs(5), "B in", |g| g.room(0).is_some_and(|r| r.members.len() == 2));
 }
 
+/// A request sent twice at once (a click repeated, both arriving in one frame after a lost
+/// packet) still leaves one fighter, in the room its player is in: the second is handled before
+/// the first's fighter is in the world, and neither enters twice nor leaves it behind in the
+/// room the second closed.
+#[test]
+fn a_request_sent_twice_at_once_fields_one_fighter() {
+    let mut g = guests(5903, &["revenant", "javelinist"], |_| {});
+    g.ask(0, RoomRequest::PlaySolo);
+    g.ask(0, RoomRequest::PlaySolo);
+    g.until(Duration::from_secs(10), "A in the arena", |g| player::<Health>(&mut g.server, A).is_some() && g.room(0).is_some_and(|r| r.run.is_some()));
+    g.run(Duration::from_millis(500));
+    let fighters = |g: &mut Group| {
+        let mut q = g.server.world_mut().query::<(&PlayerId, &arena_server::rooms::InRoom)>();
+        q.iter(g.server.world()).filter(|(id, _)| id.0 == peer(A)).map(|(_, room)| room.key).collect::<Vec<_>>()
+    };
+    let theirs = fighters(&mut g);
+    assert_eq!(theirs.len(), 1, "one fighter for A: {theirs:?}");
+    // And it's the one its player walks: an order reaches it.
+    let before = player::<Pos>(&mut g.server, A).unwrap();
+    g.clients[0].world_mut().resource_mut::<arena_client::DesiredInput>().0.walk = Vec2::X;
+    g.until(Duration::from_secs(5), "A's fighter walking", |g| {
+        g.clients[0].world_mut().resource_mut::<arena_client::DesiredInput>().0.walk = Vec2::X;
+        player::<Pos>(&mut g.server, A).is_some_and(|pos| pos.0.distance(before.0) > 0.5)
+    });
+
+    // The same in practice, entering the arena twice.
+    g.ask(0, RoomRequest::Practice(MapId::default()));
+    g.ask(0, RoomRequest::Practice(MapId::default()));
+    g.until(Duration::from_secs(10), "A practicing", |g| g.room(0).is_some_and(|r| r.practice) && player::<Health>(&mut g.server, A).is_some());
+    g.run(Duration::from_millis(500));
+    let theirs = fighters(&mut g);
+    assert_eq!(theirs.len(), 1, "one fighter for A in practice: {theirs:?}");
+}
+
 /// Playing solo: a run against the waves of one's own, straight into its arena, never listed.
 #[test]
 fn playing_solo_is_a_run_of_ones_own() {
