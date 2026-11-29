@@ -110,12 +110,20 @@ impl HighScore {
     }
 }
 
-/// A name for a leaderboard entry as typed, made fit to show: trimmed, printable only, at most
-/// `SCORE_NAME_MAX` characters. `None` if nothing is left.
+/// A name for a leaderboard entry as typed, made fit to show and to keep: trimmed, printable
+/// only, at most `SCORE_NAME_MAX` characters. Nothing unseen that turns the text round or hides
+/// in it (`unseen`), and no start a spreadsheet would read as a formula (the file is a CSV).
+/// `None` if nothing is left.
 pub fn clean_score_name(name: &str) -> Option<String> {
-    let clean: String = name.chars().filter(|c| !c.is_control() && *c != ';').take(SCORE_NAME_MAX).collect();
-    let clean = clean.trim();
+    let clean: String = name.chars().filter(|c| !c.is_control() && !unseen(*c) && *c != ';').take(SCORE_NAME_MAX).collect();
+    let clean = clean.trim().trim_start_matches(['=', '+', '-', '@']).trim();
     (!clean.is_empty()).then(|| clean.to_string())
+}
+
+/// Characters that take no room but change how the text round them reads: marks that set its
+/// direction or override it, joiners and zero-width spaces, the byte-order mark.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// What a leaderboard for `size` fighters is called.
@@ -469,6 +477,16 @@ pub fn is_guest_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn score_names_keep_nothing_unseen_and_dont_start_a_formula() {
+        assert_eq!(clean_score_name("  Ketil  "), Some("Ketil".into()));
+        assert_eq!(clean_score_name("=SUM(A1)"), Some("SUM(A1)".into()));
+        assert_eq!(clean_score_name(" +-@ Astrid"), Some("Astrid".into()));
+        assert_eq!(clean_score_name("A\u{202E}dmin"), Some("Admin".into()), "a mark that turns the text round");
+        assert_eq!(clean_score_name("\u{200B}=\u{FEFF}"), None);
+        assert_eq!(clean_score_name("Half-dan"), Some("Half-dan".into()), "only at the start");
+    }
 
     #[test]
     fn room_names_are_trimmed_and_capped() {

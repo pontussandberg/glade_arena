@@ -933,6 +933,20 @@ fn a_run_left_under_way_makes_the_leaderboards() {
     let mut p = Party::new(5900, "revenant", false);
     let boards = |p: &Party| p.client.world().resource::<arena_client::rooms::Leaderboards>().0.clone();
     assert!(boards(&p).is_empty(), "a fresh server has no runs on record");
+    // Left in its first wave, the run is one given up too soon to rank (`LeaderboardFrom`): nothing.
+    p.ask(RoomRequest::QuickJoin("Waves".into()));
+    p.until(Duration::from_secs(10), "in the run", |p| p.run().is_some());
+    p.ask(RoomRequest::Ready(true));
+    p.until(Duration::from_secs(10), "the wave comes", |p| p.run().is_some_and(|r| r.phase == Phase::Fight));
+    p.ask(RoomRequest::Leave);
+    p.until(Duration::from_secs(5), "out of the run", |p| p.run().is_none());
+    let end = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < end {
+        p.update();
+    }
+    assert!(boards(&p).is_empty(), "a run left in its first wave is on the boards");
+    // The rest with the boards open from the first wave (this doesn't fight to the third).
+    p.server.world_mut().resource_mut::<arena_server::rooms::Lobby>().leaderboard_from.0 = 1;
     p.ask(RoomRequest::QuickJoin("Waves".into()));
     p.until(Duration::from_secs(10), "in the run", |p| p.run().is_some());
     p.ask(RoomRequest::Ready(true));

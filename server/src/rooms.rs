@@ -103,9 +103,20 @@ const RUN_COUNT_EVERY: u32 = 8;
 /// How many ticks a client still gets a room's news after leaving it (`Linger`).
 const LINGER_TICKS: u32 = 4;
 
+/// The wave a run must have fought to go onto the leaderboards: one given up before that isn't a
+/// run to rank, and would fill the file with them. (Lower in tests, which don't fight that far.)
+pub struct LeaderboardFrom(pub u32);
+
+impl Default for LeaderboardFrom {
+    fn default() -> Self {
+        LeaderboardFrom(3)
+    }
+}
+
 /// Every guest and room.
 #[derive(Resource, Default)]
 pub struct Lobby {
+    pub leaderboard_from: LeaderboardFrom,
     /// By their client's link.
     guests: HashMap<Entity, Guest>,
     rooms: BTreeMap<RoomKey, Room>,
@@ -201,12 +212,16 @@ struct Room {
 
 impl Room {
     /// Its run came to an end (lost, or everyone left it): onto the leaderboards, if it was run
-    /// from the first wave and any came. Once. Its index there, and who fought it (guest ids).
-    fn score_run(&mut self, scores: &mut crate::highscores::HighScores) -> Option<(usize, Vec<u32>)> {
+    /// from the first wave and fought as far as wave `from` (`LeaderboardFrom`). Once. Its index
+    /// there, and who fought it (guest ids).
+    fn score_run(&mut self, scores: &mut crate::highscores::HighScores, from: u32) -> Option<(usize, Vec<u32>)> {
         let run = self.run.as_mut().filter(|run| !run.scored && run.fought && run.from == 1 && !run.party.is_empty())?;
         run.scored = true;
         // Shopping for the next: the last one fought is as far as it got.
         let wave = if matches!(run.phase, RunPhase::Shop { .. }) { run.wave - 1 } else { run.wave };
+        if wave < from {
+            return None;
+        }
         let party = run.party.iter().map(|(_, name, class)| (name.clone(), *class)).collect();
         // Under the map's base: a run that opened the bastion's courts is still the bastion's.
         let score = HighScore { wave, map: self.map, party, date: crate::highscores::today(), version: arena_shared::config::GAME_VERSION.to_string() };
@@ -433,7 +448,7 @@ impl Lobby {
             if let Some(run) = &room.run {
                 room.best = room.best.max(run.wave);
             }
-            let scored = room.score_run(&mut self.scores);
+            let scored = room.score_run(&mut self.scores, self.leaderboard_from.0);
             room.changed = true;
             self.scored(scored);
         }
@@ -1299,7 +1314,7 @@ fn leave(lobby: &mut Lobby, ctx: &mut Ctx, link: Entity) -> bool {
         None => {
             let mut room = lobby.rooms.remove(&key).expect("there");
             // A run left under way ends here.
-            let scored = room.score_run(&mut lobby.scores);
+            let scored = room.score_run(&mut lobby.scores, lobby.leaderboard_from.0);
             lobby.scored(scored);
             room.clear_things(&mut ctx.commands);
             // And whatever else was in it: monsters, decoys, shots still flying, effects.
