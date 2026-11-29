@@ -512,10 +512,10 @@ pub(super) fn fall(mut commands: Commands, mut lobby: ResMut<Lobby>, mut fallen:
 pub(super) fn revive(
     mut commands: Commands,
     mut lobby: ResMut<Lobby>,
-    mut downed: Query<(Entity, &ControlledBy, &InRoom, &Pos, &mut Downed, &mut Health, &MaxHealth), With<Dead>>,
+    mut downed: Query<(Entity, &ControlledBy, &InRoom, &Pos, &mut Downed, &mut Health, &MaxHealth, (&mut AttackState, &mut Dashing, &mut Chilled)), With<Dead>>,
     rescuers: Query<(&InRoom, &Pos), (With<ControlledBy>, InPlay)>,
 ) {
-    for (player, controlled_by, room, pos, mut down, mut health, max) in &mut downed {
+    for (player, controlled_by, room, pos, mut down, mut health, max, (mut attack, mut dashing, mut chilled)) in &mut downed {
         let rescued = rescuers.iter().any(|(r, p)| r == room && p.0.distance(pos.0) <= REVIVE_RADIUS);
         let rescue = if rescued { (down.rescue + 1.0 / REVIVE_TICKS as f32).min(1.0) } else { 0.0 };
         down.set_if_neq(Downed { rescue });
@@ -523,6 +523,12 @@ pub(super) fn revive(
             continue;
         }
         health.0 = (max.0 as f32 * REVIVE_HEALTH).round() as i32;
+        // Up with nothing under way from the moment they fell, as one respawned is (`respawn`): a
+        // swing that was winding up then doesn't go off now. What they'd earned (cooldowns run
+        // down, a frenzy) they keep: they never left.
+        *attack = AttackState::default();
+        *dashing = Dashing::default();
+        chilled.set_if_neq(Chilled::default());
         commands.entity(player).remove::<Dead>();
         let guest = lobby.guest_id(controlled_by.owner);
         if let Some(run) = lobby.run_mut(room.key) {
