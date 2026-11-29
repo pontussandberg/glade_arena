@@ -271,17 +271,28 @@ fn hold<C>(start: C, _end: C, _t: f32) -> C {
     start
 }
 
-/// Crowd control on a player: how much it's slowed and when, and when it's frozen in place
-/// (rooted). Server-authoritative like `Health`. The spans are in ticks, so each fighter's are
-/// shown on the timeline it's drawn on (a span that hadn't started yet doesn't apply before it).
+/// Crowd control on a player: the slows on it and when, and when it's frozen in place (rooted).
+/// Server-authoritative like `Health`. The spans are in ticks, so each fighter's are shown on
+/// the timeline it's drawn on (a span that hadn't started yet doesn't apply before it).
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
 pub struct Chilled {
-    /// The fraction of speed taken away while `slowed`.
-    pub slow: f32,
-    pub slowed: Span,
+    /// Every slow on it, each with its own time: they don't add up, the strongest running is
+    /// the one it's slowed by (`speed_factor`), and when that's up the next strongest still
+    /// running is.
+    pub slows: [Slow; SLOWS],
     pub rooted: Span,
     /// Knocked up: off its feet, no walking, dashing or attacking (an attack winding up is lost).
     pub lifted: Span,
+}
+
+/// How many slows are kept side by side on one fighter (`Chilled::slows`).
+pub const SLOWS: usize = 4;
+
+/// One slow: the fraction of speed it takes away, and while.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
+pub struct Slow {
+    pub by: f32,
+    pub span: Span,
 }
 
 /// Ticks `from` (inclusive) to `until` (exclusive). The default covers none.
@@ -306,14 +317,26 @@ impl Span {
 }
 
 impl Chilled {
-    /// A hit at `now` applies `chill`, from the next tick. A new slow replaces a running one if
-    /// it's at least as strong; a root extends a running one.
+    /// A hit at `now` applies `chill`, from the next tick. Its slow is kept beside the others
+    /// running, for its own time: one as strong as it already there is renewed instead, and
+    /// with no place left it takes the place of the one that would matter least (over already,
+    /// or else the weakest). A root extends a running one.
     pub fn apply(&mut self, chill: Chill, now: u32) {
         if chill.slow > 0.0 && chill.slow_ticks > 0 {
-            let running = self.slowed.covers(now as TickTime + 1.0);
-            if !running || chill.slow >= self.slow {
-                self.slowed = self.slowed.renewed(now, chill.slow_ticks);
-                self.slow = chill.slow;
+            let next = now as TickTime + 1.0;
+            let place = match self.slows.iter().position(|slow| slow.by == chill.slow && slow.span.covers(next)) {
+                Some(same) => same,
+                None => {
+                    // Over ones first (they count as no slow at all), then the weakest.
+                    let weight = |slow: &Slow| if slow.span.covers(next) { slow.by } else { 0.0 };
+                    (0..SLOWS).min_by(|a, b| weight(&self.slows[*a]).total_cmp(&weight(&self.slows[*b]))).unwrap_or(0)
+                }
+            };
+            let kept = self.slows[place];
+            let stronger_runs = kept.span.covers(next) && kept.by > chill.slow;
+            if !stronger_runs {
+                let span = if kept.by == chill.slow { kept.span } else { Span::default() };
+                self.slows[place] = Slow { by: chill.slow, span: span.renewed(now, chill.slow_ticks) };
             }
         }
         if chill.root_ticks > 0 {
@@ -329,9 +352,15 @@ impl Chilled {
         self.lifted.covers(tick as TickTime)
     }
 
-    /// What's left of a player's speed at `tick` (1 unslowed).
+    /// What's left of a player's speed at `tick` (1 unslowed): less the strongest slow running.
     pub fn speed_factor(&self, tick: u32) -> f32 {
-        if self.slowed.covers(tick as TickTime) { 1.0 - self.slow } else { 1.0 }
+        1.0 - self.slow_at(tick as TickTime)
+    }
+
+    /// How much it's slowed by at `now` (a fractional tick, for drawing in between): the
+    /// strongest of the slows running then, 0 with none.
+    pub fn slow_at(&self, now: TickTime) -> f32 {
+        self.slows.iter().filter(|slow| slow.span.covers(now)).map(|slow| slow.by).fold(0.0, f32::max)
     }
 
     pub fn rooted_at(&self, tick: u32) -> bool {

@@ -183,7 +183,8 @@ fn frostbolts_slow_what_they_hit() {
     edit_input(&mut d.a, |i| i.fire = false);
     assert_eq!(server_player(&mut d.server, B).1, full - attack.damage);
     let slowed = chilled(&mut d.server, B);
-    assert_eq!((slowed.slow, slowed.slowed.until - slowed.slowed.from), (attack.chill.slow, attack.chill.slow_ticks));
+    let slow = slowed.slows.iter().find(|slow| slow.by > 0.0).expect("a slow on B");
+    assert_eq!((slow.by, slow.span.until - slow.span.from), (attack.chill.slow, attack.chill.slow_ticks));
     assert_eq!(slowed.rooted, Span::default(), "a frostbolt shouldn't root");
 }
 

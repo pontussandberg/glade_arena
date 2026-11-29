@@ -1258,12 +1258,31 @@ mod tests {
         let step = |chilled: &Chilled| move_player(map(), from, &walk, chiller(), &attack, &mut { ability }, &mut Motion::default(), chilled, &default(), 101).distance(from);
         assert!((step(&chilled) - step(&Chilled::default()) * (1.0 - chill.slow)).abs() < 1e-5);
 
-        // A weaker slow doesn't replace a stronger one; the same one again renews it.
+        // A weaker slow that lasts longer is kept beside it: the stronger one is what slows
+        // while both run, each for its own time, and the weaker is what's left after.
+        let mut both = chilled;
+        let weaker = Chill { slow: chill.slow / 2.0, slow_ticks: chill.slow_ticks + 1000, root_ticks: 0, lift_ticks: 0 };
+        both.apply(weaker, 110);
+        assert_eq!(both.speed_factor(111), 1.0 - chill.slow, "the stronger of the two");
+        assert_eq!(both.speed_factor(101 + chill.slow_ticks), 1.0 - weaker.slow, "the weaker, once the stronger is up");
+        assert_eq!(both.speed_factor(111 + weaker.slow_ticks), 1.0, "and then none");
+        // A stronger one for a short while on top of a weaker long one lasts its own time, not theirs.
+        let mut short = Chilled::default();
+        short.apply(weaker, 100);
+        short.apply(Chill { slow: chill.slow, slow_ticks: 10, root_ticks: 0, lift_ticks: 0 }, 100);
+        assert_eq!((short.speed_factor(105), short.speed_factor(111)), (1.0 - chill.slow, 1.0 - weaker.slow));
+        // The same one again renews it, in its own place.
         let mut again = chilled;
-        again.apply(Chill { slow: chill.slow / 2.0, slow_ticks: 1000, root_ticks: 0, lift_ticks: 0 }, 110);
-        assert_eq!(again, chilled);
         again.apply(chill, 110);
-        assert_eq!(again.slowed, crate::protocol::Span { from: 111, until: 111 + chill.slow_ticks });
+        let renewed: Vec<_> = again.slows.iter().filter(|slow| slow.by > 0.0).collect();
+        assert_eq!(renewed.len(), 1);
+        assert_eq!(renewed[0].span, crate::protocol::Span { from: 111, until: 111 + chill.slow_ticks });
+        // More at once than there are places for: the strongest are the ones kept.
+        let mut many = Chilled::default();
+        for n in 1..=crate::protocol::SLOWS as u32 + 2 {
+            many.apply(Chill { slow: 0.1 * n as f32, slow_ticks: 100, root_ticks: 0, lift_ticks: 0 }, 100);
+        }
+        assert!((many.speed_factor(101) - (1.0 - 0.1 * (crate::protocol::SLOWS as f32 + 2.0))).abs() < 1e-6);
     }
 
     #[test]

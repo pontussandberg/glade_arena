@@ -149,7 +149,7 @@ pub(super) fn show_frost(
     let turn = Quat::from_rotation_y(time.elapsed_secs() * RUNE_TURN_RATE);
     for (fighter, chilled, class, mut frost, is_me) in &mut fighters {
         let now = clock.now(is_me);
-        let (slowed, rooted) = (chilled.slowed.covers(now), chilled.rooted.covers(now));
+        let (slowed, rooted) = (chilled.slow_at(now) > 0.0, chilled.rooted.covers(now));
         if slowed && !rooted
             && let Ok((_, mut aligned)) = parts.get_mut(frost.rune)
         {
