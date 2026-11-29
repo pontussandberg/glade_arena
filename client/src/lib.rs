@@ -310,6 +310,8 @@ struct Sent {
     attack_at: Duration,
     walk_at: Duration,
     aim_at: Duration,
+    /// The fighter all that was told of: a new one has been told nothing.
+    fighter: Option<Entity>,
 }
 
 /// Sends the server what changed in `DesiredInput`: a new destination, a stop, walking keys, an
@@ -321,14 +323,14 @@ fn send_commands(
     mut desired: ResMut<DesiredInput>,
     mut walk_when_ordered: ResMut<WalkWhenOrdered>,
     mut stop: ResMut<StopWalking>,
-    me: Query<Option<&AttackState>, With<Me>>,
+    me: Query<(Entity, Option<&AttackState>), With<Me>>,
     mut client: Query<&mut MessageSender<PlayerCommand>, (With<Client>, With<Connected>)>,
     mut sent: Local<Sent>,
     #[cfg(feature = "render")] mode: Option<Res<crate::camera::CameraMode>>,
     (mut sent_walks, mut sent_draws, mut sent_attacks, mut sent_jumps): (ResMut<SentWalks>, ResMut<SentDraws>, ResMut<SentAttacks>, ResMut<SentJumps>),
     schedule: Res<WalkSchedule>,
 ) {
-    let (Ok(mut sender), Ok(attack)) = (client.single_mut(), me.single()) else {
+    let (Ok(mut sender), Ok((fighter, attack))) = (client.single_mut(), me.single()) else {
         *sent = Sent::default();
         sent_walks.0.clear();
         sent_draws.0.clear();
@@ -339,6 +341,20 @@ fn send_commands(
         stop.0 = false;
         return;
     };
+    // Another fighter than the one we last sent for, with no frame without one between (a class
+    // picked again in practice swaps ours for a new one): the new one's server side starts with
+    // nothing held, so what we count as sent starts over, and keys still down are sent again. A
+    // destination doesn't carry over, as above.
+    if sent.fighter != Some(fighter) {
+        if sent.fighter.is_some() {
+            desired.0.move_to = None;
+        }
+        *sent = Sent { fighter: Some(fighter), ..default() };
+        sent_walks.0.clear();
+        sent_draws.0.clear();
+        sent_attacks.0.clear();
+        sent_jumps.0.clear();
+    }
     let mut send = |command| sender.send::<Reliable>(command);
     let input = desired.0;
     let now = time.elapsed();
