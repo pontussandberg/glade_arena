@@ -274,7 +274,7 @@ impl Plugin for CameraPlugin {
         app.add_systems(Startup, (spawn_camera, cluster_on_cpu));
         app.add_systems(Update, place_camera.after(CameraMoves).before(CameraPlaced));
         app.add_systems(OnEnter(crate::rooms::Screen::InGame), wide_lens);
-        app.add_systems(OnExit(crate::rooms::Screen::InGame), free_cursor);
+        app.add_systems(OnExit(crate::rooms::Screen::InGame), (free_cursor, stage_lens));
         app.add_systems(Update, (next_fighter, first_person, follow_camera).chain().in_set(CameraControl));
     }
 }
@@ -362,10 +362,18 @@ fn spawn_camera(mut commands: Commands) {
     ));
 }
 
-/// Into the arena, the camera takes its own lens (the lobby's stage, until the first time in,
-/// has Bevy's default one).
+/// Into the arena, the camera takes its own lens (the lobby's stage has Bevy's default one:
+/// `stage_lens`).
 fn wide_lens(mut projection: Single<&mut Projection, With<CameraRig>>) {
     **projection = Projection::Perspective(PerspectiveProjection { fov: FOV, ..default() });
+}
+
+/// Out of the arena, the camera is the lobby's again as it was before the first game: the stage's
+/// lens back (it was framed wider on every visit after one), and still (a shake under way as the
+/// game was left shook the lobby).
+fn stage_lens(mut projection: Single<&mut Projection, With<CameraRig>>, mut shake: ResMut<Shake>) {
+    **projection = Projection::Perspective(PerspectiveProjection::default());
+    shake.trauma = 0.0;
 }
 
 fn release_cursor(cursor: &mut CursorOptions) {
