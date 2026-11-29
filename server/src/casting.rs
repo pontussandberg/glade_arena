@@ -7,9 +7,10 @@ use arena_shared::abilities::{self, AbilityDef, AbilityKind, Cast, CastOrder, da
 use crate::rooms::{InRoom, Lobby};
 
 /// Server-only: who the current dash (started at `.0`) has already cut, so each target is cut
-/// once per dash.
+/// once per dash; and where its fighter stood a tick ago (`.2`), which a dash's step this tick
+/// set out from (`dash::cuts`).
 #[derive(Component, Default)]
-pub(super) struct DashHits(pub(super) u32, pub(super) Vec<PeerId>);
+pub(super) struct DashHits(pub(super) u32, pub(super) Vec<PeerId>, pub(super) Option<Vec2>);
 
 /// Abilities (`abilities::step`). Thrown ones are spawned. Dashes cut whoever the dasher passes
 /// through, each target once per dash; a rooted dasher cuts no one (its dash stops). Novas hit
@@ -41,9 +42,9 @@ pub(super) fn use_abilities(
             let effect = ability.kind.effect();
             (Blow::ability(mighty(effect.damage, might), effect.chill), (id.0, *class, ability.name.as_str()))
         };
-        // Cut whoever this tick's dash step reached (`move_players` just made it). Checked before
-        // the abilities step, which ends the dash on its last tick: so every step is checked, the
-        // last one included, and the spot the dash started from isn't.
+        // Cut whoever this tick's dash step went through or reached (`move_players` just made
+        // it). Checked before the abilities step, which ends the dash on its last tick: so every
+        // step is checked, the last one included, and no one behind where it started is.
         if let Some(dash) = dashing.0
             && !chilled.rooted_at(now.0)
             && !chilled.lifted_at(now.0)
@@ -53,14 +54,18 @@ pub(super) fn use_abilities(
                 hits.0 = dash.started_at;
                 hits.1.clear();
             }
+            // From where it stood a tick ago, unless that's further off than a dash goes (it
+            // was put somewhere since): then only where it is.
+            let from = hits.2.filter(|from| from.distance(pos.0) <= dash.length + PLAYER_RADIUS).unwrap_or(pos.0);
             hit_foes(&mut commands, &mut log, now.0, &mut targets, with, (side, Source::Ability(dash.slot)), blow, |target, body| {
-                let fresh = !hits.1.contains(&target) && dash::hits(map, (pos.0, motion.height), body);
+                let fresh = !hits.1.contains(&target) && dash::cuts(map, (from, pos.0, dash.dir, motion.height), body);
                 if fresh {
                     hits.1.push(target);
                 }
                 fresh
             });
         }
+        hits.2 = Some(pos.0);
         let (mut next_cooldowns, mut next_dashing) = (*cooldowns, *dashing);
         // Pressing the prime again while an attack is primed calls it off: the next attack (or the
         // one winding up) is plain again, and no cooldown starts.

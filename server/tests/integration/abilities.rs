@@ -85,6 +85,19 @@ fn rift_step_cuts_through() {
     assert_eq!(server_player(&mut d.server, B).1, full - damage, "cut more than once by one dash");
 }
 
+/// One standing right before the dasher is cut: the dash's first step is longer than a body is
+/// wide, and where it lands alone is already past them.
+#[test]
+fn rift_step_cuts_who_stands_right_before_it() {
+    let AbilityKind::Dash(DashDef { damage, .. }) = first_kind("revenant") else { panic!("not a dash") };
+    let mut d = Duel::placed(5904, ("revenant", A_SPOT), ("javelinist", A_SPOT + Vec2::X * 0.9));
+    let full = server_player(&mut d.server, B).1;
+    edit_input(&mut d.a, |i| i.order_cast(ONE, Vec2::X * 100.0));
+    d.until(Duration::from_secs(2), "the dash cuts B on its way out", |d| server_player(&mut d.server, B).1 == full - damage);
+    d.run(Duration::from_millis(500));
+    assert_eq!(server_player(&mut d.server, B).1, full - damage, "cut more than once by one dash");
+}
+
 /// Regression: hits used to be checked before each step instead of after it, so the dash's last
 /// step was never checked (a target just past its end, where A ends up overlapping them, wasn't
 /// cut) and the spot it started from was (someone right behind A was cut as A dashed away).

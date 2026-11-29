@@ -83,13 +83,13 @@ impl Dash {
         // Whatever part of the carry a wall blocks stops, as a walk's does.
         for carry in [self.carry, self.carry.with_y(0.0), self.carry.with_x(0.0)] {
             let carried = dashed + carry * TICK_DT;
-            if map.line_walkable_at(pos, carried, feet) {
+            if way_clear(map, pos, carried, feet) {
                 self.carry = carry;
                 return carried;
             }
         }
         self.carry = Vec2::ZERO;
-        if map.line_walkable_at(pos, dashed, feet) { dashed } else { pos }
+        if way_clear(map, pos, dashed, feet) { dashed } else { pos }
     }
 
     /// Whether it has gone its whole length. Not quite zero: rounding leaves a sliver after the
@@ -97,6 +97,25 @@ impl Dash {
     pub fn over(&self) -> bool {
         self.left < 1e-4
     }
+}
+
+/// How long a piece (meters) a dash's step is checked in (`way_clear`): about a walker's.
+const STRIDE: f32 = 0.2;
+
+/// Whether a dasher with its feet `feet` high can go straight from `a` to `b`: checked a stride
+/// at a time, each from what the one before came onto. A step is let rise as much as it's long,
+/// and a dash's is long: taken whole, it went straight up a sheer face as tall as that. In
+/// strides it goes up a ramp or steps, as a walk does, and stops at a face.
+fn way_clear(map: &Map, a: Vec2, b: Vec2, feet: f32) -> bool {
+    let strides = ((b - a).length() / STRIDE).ceil().max(1.0) as u32;
+    let mut feet = feet;
+    (0..strides).all(|n| {
+        let (from, to) = (a.lerp(b, n as f32 / strides as f32), a.lerp(b, (n + 1) as f32 / strides as f32));
+        let clear = map.line_walkable_at(from, to, feet);
+        // Up onto what it came to; never down, so one in the air stays as high as it was.
+        feet = feet.max(map.floor_at(to, feet));
+        clear
+    })
 }
 
 /// A fighter's dash in progress, if any. Server-authoritative, replicated and shown like
@@ -109,4 +128,63 @@ pub struct Dashing(pub Option<Dash>);
 /// by side, and one not over the other's head), and not through a wall.
 pub fn hits(map: &Map, (dasher, from): (Vec2, f32), (target, feet, size): (Vec2, f32, f32)) -> bool {
     dasher.distance(target) <= PLAYER_RADIUS * (1.0 + size) && feet < from + BODY_HEIGHT && feet + BODY_HEIGHT * size > from && map.shot_clear((dasher, from), (target, feet))
+}
+
+/// Does a dash that went from `start` to `end` this tick, headed `dir`, its dasher's feet `from`
+/// high, cut `target`? Whoever its body touched anywhere on the way (`hits`, where it passed
+/// them closest), not only where it came to rest: a step is longer than a body is wide, and one
+/// standing right before the dasher was gone through untouched. Not one behind where it set out
+/// from this tick: left behind, not dashed into.
+pub fn cuts(map: &Map, (start, end, dir, from): (Vec2, Vec2, Vec2, f32), body: (Vec2, f32, f32)) -> bool {
+    let target = body.0;
+    if (target - start).dot(dir) < 0.0 {
+        return false;
+    }
+    let way = end - start;
+    let along = if way.length_squared() > 1e-9 { ((target - start).dot(way) / way.length_squared()).clamp(0.0, 1.0) } else { 1.0 };
+    hits(map, (start + way * along, from), body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::MapId;
+
+    /// A step is let rise as much as it's long, and a dash's first is long: taken whole it went
+    /// straight up a face too steep to walk, as long as the face was no taller than the step.
+    #[test]
+    fn a_dash_stops_at_a_face_its_step_is_long_enough_to_have_gone_up() {
+        // Somewhere a step as long as a dash's stands well higher at its far end: not walked up,
+        // yet within what a step that long taken whole is let rise.
+        let found = MapId::ALL.into_iter().find_map(|id| {
+            let map = id.map();
+            map.tiles().map(|(t, _)| t).filter(|&t| map.walkable(t)).find_map(|t| {
+                let a = Map::center(t);
+                let feet = map.height_at(a);
+                [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].into_iter().flat_map(|dir| [1.8, 2.28, 3.18].map(|step| (dir, step))).find_map(|(dir, step)| {
+                    let b = a + dir * step;
+                    let face = map.height_at(b) - feet > 0.9 && !map.line_walkable(a, b) && map.line_walkable_at(a, b, feet);
+                    face.then_some((map, a, dir, step))
+                })
+            })
+        });
+        let (map, a, dir, step) = found.expect("a face like that on some map");
+        let mut dash = Dash { started_at: 0, dir, length: step, left: step, slot: AbilitySlot(0), carry: Vec2::ZERO };
+        // Its whole length in the one step.
+        assert_eq!(dash.step(map, a, step, map.height_at(a)), a, "it went up the face");
+    }
+
+    #[test]
+    fn a_dash_cuts_who_it_goes_through_and_no_one_behind_where_it_set_out() {
+        let map = MapId::default().map();
+        let a = map.tiles().map(|(t, _)| t).find(|&t| (-2..=4).all(|dx| map.walkable(t + IVec2::X * dx))).map(Map::center).expect("open ground");
+        let feet = map.height_at(a);
+        let stepped = (a, a + Vec2::X * 2.2, Vec2::X, feet);
+        let body = |x: f32| (a + Vec2::X * x, feet, 1.0);
+        assert!(cuts(map, stepped, body(0.8)), "one right before it, gone through");
+        assert!(!hits(map, (stepped.1, feet), body(0.8)), "(whom where it came to rest alone doesn't reach)");
+        assert!(cuts(map, stepped, body(2.7)), "one it came to rest against");
+        assert!(!cuts(map, stepped, body(-0.5)), "one behind where it set out");
+        assert!(!cuts(map, stepped, body(4.0)), "one further on than it got");
+    }
 }
