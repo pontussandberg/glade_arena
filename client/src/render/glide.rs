@@ -149,7 +149,11 @@ pub(super) fn predict_me(
             predicted.server_walk = walking.0;
             // The walk the server just stepped was ordered for a tick, and it tells which tick it
             // got the order on: the lead is pulled toward getting it there `MARGIN_TICKS` early.
-            if let Some((ordered_for, _)) = sends.iter().rev().find(|(_, way)| *way == walking.0) {
+            // Not by a walk ordered for at once (a new fighter's first frame has no schedule yet,
+            // and keys held are sent on it): that one tells nothing of how early it came.
+            if let Some((ordered_for, _)) = sends.iter().rev().find(|(_, way)| *way == walking.0)
+                && *ordered_for != 0
+            {
                 let margin = *ordered_for as f32 - walking.1 as f32;
                 let pull = if predicted.lead.is_some() { LEAD_PULL } else { 1.0 };
                 lead = (lead + (MARGIN_TICKS - margin) * pull).clamp(0.0, PREDICT_MOST_TICKS as f32 / 2.0);
