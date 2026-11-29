@@ -255,6 +255,13 @@ fn shake_camera(time: Res<Time>, mut shake: ResMut<Shake>, mut camera: Single<&m
 
 pub struct CameraPlugin;
 
+/// Leaving the game gives the cursor back, however it was left (the menu frees it on its own;
+/// being sent home while fighting, for standing idle say, didn't): the lobby is worked with it,
+/// and the crosshair goes with the hold.
+fn free_cursor(mut mode: ResMut<CameraMode>, mut cursor: Single<&mut CursorOptions>) {
+    mode.unlock(&mut cursor);
+}
+
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraMode>();
@@ -267,6 +274,7 @@ impl Plugin for CameraPlugin {
         app.add_systems(Startup, (spawn_camera, cluster_on_cpu));
         app.add_systems(Update, place_camera.after(CameraMoves).before(CameraPlaced));
         app.add_systems(OnEnter(crate::rooms::Screen::InGame), wide_lens);
+        app.add_systems(OnExit(crate::rooms::Screen::InGame), free_cursor);
         app.add_systems(Update, (next_fighter, first_person, follow_camera).chain().in_set(CameraControl));
     }
 }
