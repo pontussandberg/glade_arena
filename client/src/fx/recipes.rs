@@ -71,7 +71,7 @@ pub(super) fn play_new(
 /// the warning shows.
 fn sound_of(fx: &Fx, sounds: &mut crate::audio::SoundQueue, now: TickTime) {
     use crate::audio::{Reach, Sfx};
-    let lands = secs((-ticks_since(now, fx.until)).max(0.0));
+    let lands = secs(ticks_until(now, fx.until).max(0.0));
     let (sfx, reach, delay) = match fx.kind {
         FxKind::Blast(FxColor::Fire) => (Sfx::Explosion, Reach::Big, 0.0),
         FxKind::Meteor => (Sfx::Explosion, Reach::Big, lands),

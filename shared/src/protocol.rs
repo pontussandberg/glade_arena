@@ -134,6 +134,11 @@ pub fn ticks_since(now: TickTime, tick: u32) -> f32 {
     (now - tick as TickTime) as f32
 }
 
+/// How long till `tick` at `now`, in ticks (below nought: gone by).
+pub fn ticks_until(now: TickTime, tick: u32) -> f32 {
+    -ticks_since(now, tick)
+}
+
 impl AttackState {
     /// Would an attack started at `now` (a fractional tick) be quick?
     pub fn quick_at(&self, now: TickTime) -> bool {
@@ -244,12 +249,12 @@ impl Swing {
     /// tick), from 0 to 1: the cast bar, shown once it has gone off.
     pub fn cooldown_progress(&self, now: TickTime, attack: &AttackDef) -> f32 {
         let (from, to) = (self.releases_at(attack), self.ready_at(attack));
-        ((now - from as TickTime) as f32 / (to - from) as f32).clamp(0.0, 1.0)
+        (ticks_since(now, from) / (to - from) as f32).clamp(0.0, 1.0)
     }
 
     /// How far along the windup is at `now` (a fractional tick), from 0 to 1.
     pub fn windup_progress(&self, now: TickTime, attack: &AttackDef) -> f32 {
-        ((now - self.started_at as TickTime) as f32 / self.windup_ticks(attack) as f32).clamp(0.0, 1.0)
+        (ticks_since(now, self.started_at) / self.windup_ticks(attack) as f32).clamp(0.0, 1.0)
     }
 }
 
@@ -607,7 +612,7 @@ impl Waygate {
     /// How many ticks (fractional, for drawing between them) until it opens at `tick`: 0 while
     /// it's open.
     pub fn closed_for(&self, tick: TickTime) -> f32 {
-        self.back_at.map_or(0.0, |back_at| (back_at as TickTime - tick).max(0.0) as f32)
+        self.back_at.map_or(0.0, |back_at| ticks_until(tick, back_at).max(0.0))
     }
 
     pub fn open_at(&self, tick: u32) -> bool {

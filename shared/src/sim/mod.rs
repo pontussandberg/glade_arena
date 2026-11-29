@@ -494,7 +494,8 @@ mod tests {
     fn a_shot_flies_the_same_however_high_the_tick() {
         let class = ClassId::all().find(|c| matches!(c.def().attack.kind, AttackKind::Projectile { .. })).unwrap();
         let early = Projectile { owner: PeerId::Netcode(1), class, origin: Vec2::ZERO, dir: Vec2::X, spawn_tick: 5, ability: None, crit: false, extra: false, climb: 0.1, lift: 0.0 };
-        let far: u32 = 3_000_000_000;
+        // (Odd: a narrow float can't hold this tick itself, let alone a part of the next.)
+        let far: u32 = 3_000_000_001;
         let late = Projectile { spawn_tick: far, ..early };
         for flown in [0.0, 0.25, 1.0, 7.5] {
             let (then, now) = (5.0 + flown, far as TickTime + flown);

@@ -277,7 +277,7 @@ fn update_passive(
     let Some(follow_up) = class.def().attack.follow_up else { return };
     let now = clock.now(true);
     let left = match attack.quick_until {
-        Some(until) if attack.armed_at(now) => (-ticks_since(now, until) / follow_up.within_ticks as f32).clamp(0.0, 1.0),
+        Some(until) if attack.armed_at(now) => (ticks_until(now, until) / follow_up.within_ticks as f32).clamp(0.0, 1.0),
         _ => 0.0,
     };
     let lit = attack.armed_at(now);
@@ -379,8 +379,8 @@ fn update_icon(
     wipes: &mut Query<(&mut BackgroundGradient, &mut Visibility)>,
     texts: &mut Query<&mut Text>,
 ) {
-    let left = (-ticks_since(now, cooldowns.cooldown_over_at(icon.slot))).max(0.0);
-    let global_left = (-ticks_since(now, cooldowns.global_over_at(ability))).max(0.0);
+    let left = ticks_until(now, cooldowns.cooldown_over_at(icon.slot)).max(0.0);
+    let global_left = ticks_until(now, cooldowns.global_over_at(ability)).max(0.0);
     let own = (left > 0.0).then(|| step_of(left, ability.cooldown_ticks as f32));
     let global = (global_left > 0.0).then(|| step_of(global_left, common().global_cooldown_ticks as f32));
     border.set_if_neq(BorderColor::all(if own.is_some() || global.is_some() { palette::ui::MUTED } else { palette::SPIRIT }));

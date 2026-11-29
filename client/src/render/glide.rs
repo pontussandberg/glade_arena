@@ -155,7 +155,8 @@ pub(super) fn predict_me(
             if let Some((ordered_for, _)) = sends.iter().rev().find(|(_, way)| *way == walking.0)
                 && *ordered_for != 0
             {
-                let margin = *ordered_for as f32 - walking.1 as f32;
+                // Of two whole ticks: taken apart before it's narrowed, as any tick is.
+                let margin = (*ordered_for as i64 - walking.1 as i64) as f32;
                 let pull = if predicted.lead.is_some() { LEAD_PULL } else { 1.0 };
                 lead = (lead + (MARGIN_TICKS - margin) * pull).clamp(0.0, PREDICT_MOST_TICKS as f32 / 2.0);
                 predicted.lead = Some(lead);

@@ -12,7 +12,7 @@
 //! queue is dropped (and a resume asked for) until it's running: nothing can sound before the
 //! first click anyway. Only the web client sounds; native builds drain the queue silently.
 
-use arena_shared::protocol::{TickTime, ticks_since};
+use arena_shared::protocol::{TickTime, ticks_since, ticks_until};
 use bevy::prelude::*;
 
 pub struct AudioPlugin;
@@ -297,7 +297,7 @@ fn attack_voice(class: arena_shared::protocol::ClassId) -> AttackVoice {
 /// from partway in if the news of it came late.
 fn release_sound(queue: &mut SoundQueue, clock: Option<&crate::feedback::AttackClock>, class: arena_shared::protocol::ClassId, at: Vec2, tick: u32, owner: lightyear::prelude::PeerId, is_me: bool) {
     let voice = attack_voice(class);
-    let due = clock.map_or(0.0, |clock| -ticks_since(clock.now(is_me), tick) / arena_shared::config::TICK_HZ as f32);
+    let due = clock.map_or(0.0, |clock| ticks_until(clock.now(is_me), tick) / arena_shared::config::TICK_HZ as f32);
     queue.add(voice.release, 0.42).from(at, Reach::Combat).pitched(voice.pitch).due(due).by(owner);
 }
 
@@ -389,7 +389,7 @@ fn windup_sounds(
                 // news of it came.
                 let windup_ticks = swing.windup_ticks(&class.def().attack);
                 let windup = windup_ticks as f32 / arena_shared::config::TICK_HZ as f32;
-                let left = clock.as_ref().map_or(windup, |clock| (-ticks_since(clock.now(is_me), swing.started_at + windup_ticks) / arena_shared::config::TICK_HZ as f32).clamp(0.0, windup));
+                let left = clock.as_ref().map_or(windup, |clock| (ticks_until(clock.now(is_me), swing.started_at + windup_ticks) / arena_shared::config::TICK_HZ as f32).clamp(0.0, windup));
                 queue.add(late, 0.42).from(pos.0, Reach::Combat).after((left - lead).max(0.0)).pitched(voice.pitch).by(id.0);
             }
         }
