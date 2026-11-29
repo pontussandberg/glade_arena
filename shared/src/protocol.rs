@@ -778,20 +778,12 @@ pub enum PlayerCommand {
     Draw(bool, u32),
 }
 
-/// How far from the middle of the map (meters) a `MoveTo` point may lie: well past any map's edge.
-const MOVE_TO_FAR: f32 = 10_000.0;
-
 impl PlayerCommand {
     /// What the command does to a player's intent.
     pub fn apply(self, input: &mut PlayerInput) {
         match self {
             PlayerCommand::MoveTo(point) => {
-                // From the wire, so any number at all: one that isn't a place is no order, and one
-                // absurdly far off is brought within what tile arithmetic takes.
-                if !point.is_finite() {
-                    return;
-                }
-                input.move_to = Some(point.clamp(Vec2::splat(-MOVE_TO_FAR), Vec2::splat(MOVE_TO_FAR)));
+                input.move_to = Some(point);
                 input.walk = Vec2::ZERO;
                 input.fire = false;
             }

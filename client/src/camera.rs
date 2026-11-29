@@ -255,13 +255,6 @@ fn shake_camera(time: Res<Time>, mut shake: ResMut<Shake>, mut camera: Single<&m
 
 pub struct CameraPlugin;
 
-/// Leaving the game gives the cursor back, however it was left (the menu frees it on its own;
-/// being sent home while fighting, for standing idle say, didn't): the lobby is worked with it,
-/// and the crosshair goes with the hold.
-fn free_cursor(mut mode: ResMut<CameraMode>, mut cursor: Single<&mut CursorOptions>) {
-    mode.unlock(&mut cursor);
-}
-
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraMode>();
@@ -374,6 +367,14 @@ fn wide_lens(mut projection: Single<&mut Projection, With<CameraRig>>) {
 fn stage_lens(mut projection: Single<&mut Projection, With<CameraRig>>, mut shake: ResMut<Shake>) {
     **projection = Projection::Perspective(PerspectiveProjection::default());
     shake.trauma = 0.0;
+}
+
+/// Leaving the game gives the cursor back, however it was left (through the menu, or sent home
+/// mid-fight): the lobby is worked with it, and the crosshair goes with the hold. A drag under
+/// way is over too, so the next game's first click takes the cursor as any does.
+fn free_cursor(mut mode: ResMut<CameraMode>, mut cursor: Single<&mut CursorOptions>) {
+    mode.unlock(&mut cursor);
+    mode.dragged = 0.0;
 }
 
 fn release_cursor(cursor: &mut CursorOptions) {
