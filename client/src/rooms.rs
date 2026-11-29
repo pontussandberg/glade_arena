@@ -276,8 +276,19 @@ fn read_lobby_events(
                     next.set(Screen::Home);
                 }
             }
-            LobbyEvent::RoomList(rooms) => list.0 = rooms,
-            LobbyEvent::HighScores(scores) => boards.0 = scores,
+            // Only news counts as a change, as for the room below: the server lists the rooms
+            // again whenever any room changes at all, one that isn't listed too, and the lobby's
+            // panel is built anew (scrolled back to its top) each time these change.
+            LobbyEvent::RoomList(rooms) => {
+                if list.0 != rooms {
+                    list.0 = rooms;
+                }
+            }
+            LobbyEvent::HighScores(scores) => {
+                if boards.0 != scores {
+                    boards.0 = scores;
+                }
+            }
             LobbyEvent::NameYourScore { .. } => prompt.asked(&event),
             LobbyEvent::Room(view) => {
                 // Practice goes straight in: home until our fighter's there.
