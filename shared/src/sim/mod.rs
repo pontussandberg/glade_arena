@@ -470,8 +470,21 @@ mod tests {
         assert!(projectile_pos(&proj, met).distance(end.at) < 0.05, "the tick it met it at is where it met it");
         // A body's middle either side of the wall, from where the shot ended.
         let middle = |x: f32| (wall + Vec2::X * x, BODY_HEIGHT / 2.0);
-        assert!(map().shot_meets((end.at, end.height), middle(1.0)), "the wall stands before one behind it");
-        assert!(!map().shot_meets((end.at, end.height), middle(-1.0)), "and not before one in front");
+        assert!(map_stands_before(map(), &end, middle(1.0)), "the wall stands before one behind it");
+        assert!(!map_stands_before(map(), &end, middle(-1.0)), "and not before one in front");
+    }
+
+    /// A shot that comes down on top of something ends right on that top: it doesn't stand
+    /// before one standing on it, as it does before one under it.
+    #[test]
+    fn what_a_shot_came_down_on_does_not_stand_before_who_is_on_it() {
+        let yard = crate::map::MapId::Yard.map();
+        let (t, _) = *yard.crates.iter().find(|&&(_, high)| high == 1).unwrap();
+        let (c, top) = (Map::center(t), crate::map::CRATE);
+        let end = yard.shot_end((c - Vec2::X * 0.1, top + 1.0), (c, top - 0.5)).expect("it meets the crate's top");
+        assert!(end.wall.is_none(), "{end:?}");
+        assert!(!map_stands_before(yard, &end, (c + Vec2::X * 0.1, top + BODY_HEIGHT / 2.0)), "one standing on the crate");
+        assert!(map_stands_before(yard, &end, (c, top / 2.0)), "one inside it, could there be");
     }
 
     /// A ruined wall on its own across x: open ground either side of it.

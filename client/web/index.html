@@ -60,12 +60,14 @@
       bar.classList.toggle('unknown', progress === null);
       fill.style.width = progress === null ? '' : `${Math.round(progress * 100)}%`;
     }
-    function fail(error) {
+    // The loader says what went wrong, and stays.
+    function fail(text) {
       if (failed) return;
-      show(`Failed to start: ${error}`);
+      show(text);
       failed = true;
       loader.classList.add('failed');
     }
+    const failedToStart = (error) => fail(`Failed to start: ${error}`);
     // Bevy uses an exception for control flow when the winit loop starts: that one means the
     // game is running, not that it failed.
     const isBevyControlFlow = (error) => String(error).includes('Using exceptions for control flow');
@@ -75,24 +77,37 @@
       if (failed || ready) return;
       ready = true;
       loader.classList.add('done');
-      loader.addEventListener('transitionend', () => loader.remove(), { once: true });
+      // Only its own fade, and only if it's still out: a crash brings it back.
+      loader.addEventListener('transitionend', function faded(e) {
+        if (e.target !== loader) return;
+        loader.removeEventListener('transitionend', faded);
+        if (!failed) loader.remove();
+      });
       document.getElementById('game').focus();
     };
     // A panic while starting (the game logs it and stops) would leave the loader up forever. One
     // once the game is up stops it on the frame it was drawing, which looks like lag: the loader
     // comes back over it to say so. Only for the game's own trap (a panic ends in one), not any
-    // error on the page.
-    const isGameTrap = (e) => e.error instanceof WebAssembly.RuntimeError;
+    // error on the page. The cursor the game held is let go, and the line is written once the
+    // loader is back on the page, so a screen reader says it.
+    const isGameTrap = (error) => error instanceof WebAssembly.RuntimeError;
+    function crashed() {
+      if (failed) return;
+      document.exitPointerLock?.();
+      loader.classList.remove('done');
+      document.body.append(loader);
+      fail('The game crashed. Reload the page to play on.');
+    }
     window.addEventListener('error', (e) => {
       if (isBevyControlFlow(e.message)) return;
-      if (!ready) return fail(e.message);
-      if (failed || !isGameTrap(e)) return;
-      failed = true;
-      phase.textContent = 'The game crashed. Reload the page to play on.';
-      amount.textContent = '';
-      loader.classList.remove('done');
-      loader.classList.add('failed');
-      document.body.append(loader);
+      if (!ready) return failedToStart(e.message);
+      if (isGameTrap(e.error)) crashed();
+    });
+    // A trap in one of the game's tasks comes as a rejection rather than an error.
+    window.addEventListener('unhandledrejection', (e) => {
+      if (!isGameTrap(e.reason)) return;
+      if (!ready) return failedToStart(e.reason.message);
+      crashed();
     });
 
     // How long after the game starts the loader goes even if the game never says it's ready.
@@ -196,7 +211,7 @@
       show('Building the arena');
       setTimeout(window.arenaReady, READY_FALLBACK_MS);
     } catch (e) {
-      fail(e);
+      failedToStart(e);
       throw e;
     }
   </script>
