@@ -340,7 +340,7 @@ pub(super) fn strike_home(
 /// bursts there, in its own light, as if it lost hold of itself: a bigger flash, sparks flung
 /// out every way. A bolt stopped short just ends
 /// (its hit is the fighter's to show), and so does every one cleared away mid-flight: at the
-/// end of a won match, or with the map changed.
+/// end of a won match, with the map changed, or as we leave the room.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_strikes(
     mut strikes: ResMut<Strikes>,
@@ -350,6 +350,7 @@ pub(super) fn resolve_strikes(
     room: Res<crate::rooms::CurrentRoom>,
     map: Res<crate::rooms::CurrentMap>,
     map_changed: Res<crate::rooms::MapChangedAt>,
+    me: Query<(), With<crate::Me>>,
     mut visuals: ResMut<Visuals>,
     mut materials: ResMut<Assets<PlainMaterial>>,
     mut sounds: ResMut<crate::audio::SoundQueue>,
@@ -357,7 +358,9 @@ pub(super) fn resolve_strikes(
     if strikes.0.is_empty() {
         return;
     }
-    let cleared = room.0.as_ref().is_some_and(|view| view.winner.is_some()) || time.elapsed_secs() - map_changed.0 < MAP_CLEAR_SECONDS;
+    // Our own fighter gone with them: we left the room (or lost the server), and its shots went
+    // with everything else in it, striking nothing.
+    let cleared = room.0.as_ref().is_some_and(|view| view.winner.is_some()) || time.elapsed_secs() - map_changed.0 < MAP_CLEAR_SECONDS || me.is_empty();
     for strike in std::mem::take(&mut strikes.0) {
         if cleared {
             continue;
