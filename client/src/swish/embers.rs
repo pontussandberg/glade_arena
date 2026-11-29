@@ -32,6 +32,7 @@ pub(super) fn shed_embers(
             continue;
         }
         let Ok(held) = blades.get(blade.held) else { continue };
+        blade.embers.0 = blade.embers.0.max(now - crate::rig::SHED_BACKLOG);
         while blade.embers.0 <= now {
             let shed = blade.embers.1;
             blade.embers = (blade.embers.0 + 1.0 / EMBERS_PER_SECOND, shed.wrapping_add(1));

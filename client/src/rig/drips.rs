@@ -61,6 +61,7 @@ pub(super) fn shed_drips(
             continue;
         };
         let Ok(held) = helds.get(rig.held) else { continue };
+        rig.drips.0 = rig.drips.0.max(now - SHED_BACKLOG);
         while rig.drips.0 <= now {
             let shed = rig.drips.1;
             rig.drips = (rig.drips.0 + 1.0 / DRIPS_PER_SECOND, shed.wrapping_add(1));
@@ -72,6 +73,12 @@ pub(super) fn shed_drips(
         }
     }
 }
+
+/// How far behind (seconds) a shedder's clock may be and still be caught up drop by drop. One
+/// starts at nought and is only set to now on a frame it isn't shedding: a fighter or shot that
+/// sheds from the first frame it's seen would otherwise shed all the game's time so far at once.
+/// And a long frame sheds no more than this much either.
+pub(crate) const SHED_BACKLOG: f32 = 0.1;
 
 /// A primed javelin in flight (`Projectile::crit`): it drips as it goes, from where it's drawn
 /// (`render::add_visuals` gives it this), so its drops fall behind it along its flight. When
@@ -93,6 +100,7 @@ pub(super) fn drip_from_shots(
             drips.0 = now;
             continue;
         }
+        drips.0 = drips.0.max(now - SHED_BACKLOG);
         while drips.0 <= now {
             let shed = drips.1;
             *drips = ShotDrips(drips.0 + 1.0 / FLYING_DRIPS_PER_SECOND, shed.wrapping_add(1));
