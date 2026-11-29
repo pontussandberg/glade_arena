@@ -587,8 +587,8 @@ pub(crate) enum Sparkle {
     Burn,
 }
 
-/// One bit of `sparkle` off a pickup floating at `at` (its middle, in the world), the `k`th (for
-/// where and how).
+/// One bit of `sparkle` off what's at `at` in the world (a floating pickup's middle; for `Burn`,
+/// the burning one's feet), the `k`th (for where and how).
 pub(crate) fn sparkle(commands: &mut Commands, art: &FxArt, now: f32, at: Vec3, sparkle: Sparkle, k: u32) {
     let r = |n: u32| crate::swish::noise(k, n);
     let round = |n: u32, out: f32| {
