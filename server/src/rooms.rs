@@ -913,7 +913,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             let player = ctx.player_of(link).ok_or("You're not in the arena")?;
             match on {
                 true => {
-                    ctx.commands.entity(player).remove::<crate::replays::StopRecording>().insert(crate::replays::Recording::default());
+                    ctx.commands.entity(player).try_remove::<crate::replays::StopRecording>().try_insert(crate::replays::Recording::default());
                     info!(room = key.0, "recording a take");
                 }
                 false => {
@@ -957,7 +957,12 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
                 return Err("No cooldowns is for practice");
             }
             let player = ctx.player_of(link).ok_or("You're not in the arena")?;
-            ctx.commands.entity(player).entry::<Cooldowns>().and_modify(move |mut cooldowns| cooldowns.free = on);
+            // (No `try_` form of `entry`: quietly nothing if the fighter's gone by then, as the rest here.)
+            ctx.commands.entity(player).queue_silenced(move |mut fighter: EntityWorldMut| {
+                if let Some(mut cooldowns) = fighter.get_mut::<Cooldowns>() {
+                    cooldowns.free = on;
+                }
+            });
         }
         RoomRequest::RespawnNow => {
             let key = room_key.ok_or("You're not in a room")?;
