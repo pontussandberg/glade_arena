@@ -259,15 +259,16 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraMode>();
         app.init_resource::<Shake>();
-        app.add_systems(Update, shake_camera.in_set(CameraMoves).after(CameraControl));
+        // In the game only: what's left of a shake as it's left doesn't shake the lobby.
+        app.add_systems(Update, shake_camera.in_set(CameraMoves).after(CameraControl).run_if(in_state(crate::rooms::Screen::InGame)));
         app.configure_sets(
             Update,
             (CameraMoves.after(crate::rig::Posing), CameraControl.in_set(CameraMoves), CameraPlaced.after(CameraMoves)),
         );
         app.add_systems(Startup, (spawn_camera, cluster_on_cpu));
         app.add_systems(Update, place_camera.after(CameraMoves).before(CameraPlaced));
-        app.add_systems(OnEnter(crate::rooms::Screen::InGame), wide_lens);
-        app.add_systems(OnExit(crate::rooms::Screen::InGame), (free_cursor, stage_lens));
+        app.add_systems(OnEnter(crate::rooms::Screen::InGame), (wide_lens, still_camera));
+        app.add_systems(OnExit(crate::rooms::Screen::InGame), free_cursor);
         app.add_systems(Update, (next_fighter, first_person, follow_camera).chain().in_set(CameraControl));
     }
 }
@@ -355,17 +356,15 @@ fn spawn_camera(mut commands: Commands) {
     ));
 }
 
-/// Into the arena, the camera takes its own lens (the lobby's stage has Bevy's default one:
-/// `stage_lens`).
+/// Into the arena, the camera takes its own lens (the lobby's stage takes its own as it opens:
+/// `lobby::open_lobby`).
 fn wide_lens(mut projection: Single<&mut Projection, With<CameraRig>>) {
     **projection = Projection::Perspective(PerspectiveProjection { fov: FOV, ..default() });
 }
 
-/// Out of the arena, the camera is the lobby's again as it was before the first game: the stage's
-/// lens back (it was framed wider on every visit after one), and still (a shake under way as the
-/// game was left shook the lobby).
-fn stage_lens(mut projection: Single<&mut Projection, With<CameraRig>>, mut shake: ResMut<Shake>) {
-    **projection = Projection::Perspective(PerspectiveProjection::default());
+/// A game starts with the camera still: a shake from the last one stopped where it was as that
+/// game was left (`shake_camera` runs in the game only).
+fn still_camera(mut shake: ResMut<Shake>) {
     shake.trauma = 0.0;
 }
 
