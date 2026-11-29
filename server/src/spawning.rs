@@ -140,7 +140,7 @@ pub(super) fn respawn(
     for (player, max, mut health, (mut chilled, mut hasted, mut frenzy, mut fury), mut attack, (mut cooldowns, mut dashing), mut dead) in &mut dead {
         if !dead.placed && now + PLACE_BEFORE_RESPAWN_TICKS >= dead.respawn_at {
             dead.placed = true;
-            commands.entity(player).insert(NeedsSpawnPoint);
+            commands.entity(player).try_insert(NeedsSpawnPoint);
         }
         if now >= dead.respawn_at {
             health.0 = max.0;
@@ -187,7 +187,7 @@ pub(super) fn count_down_respawns(
                 respawning.set_if_neq(secs);
             }
             None => {
-                commands.entity(player).insert(secs);
+                commands.entity(player).try_insert(secs);
             }
         }
     }

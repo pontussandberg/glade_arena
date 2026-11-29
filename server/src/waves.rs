@@ -502,7 +502,7 @@ pub(super) fn fall(mut commands: Commands, mut lobby: ResMut<Lobby>, mut fallen:
         let Some(run) = lobby.run_mut(room.key).filter(|run| run.phase == RunPhase::Fight) else { continue };
         dead.respawn_at = UNTIL_CLEARED;
         run.waiting.extend(guest);
-        commands.entity(player).insert(Downed::default());
+        commands.entity(player).try_insert(Downed::default());
     }
 }
 

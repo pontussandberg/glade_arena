@@ -347,7 +347,7 @@ pub(super) fn think(
                     if !mob.enraged && (health.0 as f32) < below * max.0 as f32 {
                         mob.enraged = true;
                         hasted.0 = Span { from: now + 1, until: u32::MAX };
-                        commands.entity(entity).insert(Might(might * 1.3));
+                        commands.entity(entity).try_insert(Might(might * 1.3));
                         spawn_fx(&mut commands, *room, Fx::at(FxKind::Blast(FxColor::Blood), pos.0, 3.0, now, 16));
                     }
                 }
@@ -413,7 +413,7 @@ pub(super) fn do_deeds(
                 arm(&mut commands, &mut pending, now, shell, warning);
             }
             Deed::Blink { by, entity, from, to, leaves } => {
-                commands.entity(entity).insert(Pos(to));
+                commands.entity(entity).try_insert(Pos(to));
                 spawn_fx(&mut commands, by.side.0, Fx::between(FxKind::Blink, from, to, 1.0, now, 12));
                 if leaves > 0 {
                     let left = Delayed { by, at: from, radius: BLINK_LEAVES_RADIUS, damage: leaves, chill: Chill::default(), fire_at: now + BLINK_LEAVES_FUSE, look: FxKind::Blast(FxColor::Void) };
@@ -421,7 +421,7 @@ pub(super) fn do_deeds(
                 }
             }
             Deed::ClimbStep { entity, to } => {
-                commands.entity(entity).insert(Pos(to));
+                commands.entity(entity).try_insert(Pos(to));
             }
             Deed::Shots { side, shots, might } => {
                 for shot in shots {

@@ -75,7 +75,7 @@ pub(super) fn raise_zombies(
         }
         let id = lobby.next_local();
         let zombie = spawn_zombie(&mut commands, id, room, Vec2::ZERO);
-        commands.entity(zombie).insert(NeedsSpawnPoint);
+        commands.entity(zombie).try_insert(NeedsSpawnPoint);
         debug!(room = room.key.0, roaming = roaming + 1, "a zombie rises");
     }
 }

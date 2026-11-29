@@ -845,7 +845,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             lobby.rooms.get_mut(&key).expect("checked").changed = true;
             // Mid-match: switch sides at once.
             if let Some(player) = ctx.player_of(link) {
-                ctx.commands.entity(player).insert(Team(team));
+                ctx.commands.entity(player).try_insert(Team(team));
             }
         }
         RoomRequest::PlaceDummy { at, walks } => {
@@ -917,7 +917,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
                     info!(room = key.0, "recording a take");
                 }
                 false => {
-                    ctx.commands.entity(player).insert(crate::replays::StopRecording);
+                    ctx.commands.entity(player).try_insert(crate::replays::StopRecording);
                 }
             }
         }
@@ -949,7 +949,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             }
             let player = ctx.player_of(link).ok_or("You're not in the arena")?;
             let (least, most) = PracticeHaste::RANGE;
-            ctx.commands.entity(player).insert(PracticeHaste(haste.clamp(least, most)));
+            ctx.commands.entity(player).try_insert(PracticeHaste(haste.clamp(least, most)));
         }
         RoomRequest::NoCooldowns(on) => {
             let key = room_key.ok_or("You're not in a room")?;
@@ -965,7 +965,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
                 return Err("Respawning at once is for practice");
             }
             let player = ctx.player_of(link).ok_or("You're not in the arena")?;
-            ctx.commands.entity(player).insert(crate::spawning::RespawnNow);
+            ctx.commands.entity(player).try_insert(crate::spawning::RespawnNow);
         }
         RoomRequest::Buy(item) => {
             let key = room_key.ok_or("You're not in a room")?;
@@ -1137,7 +1137,7 @@ fn switch_map(lobby: &mut Lobby, ctx: &mut Ctx, key: RoomKey, map: MapId) {
     }
     for &member in &room.members {
         if let Some(player) = ctx.player_of(member) {
-            ctx.commands.entity(player).insert(NeedsSpawnPoint);
+            ctx.commands.entity(player).try_insert(NeedsSpawnPoint);
         }
     }
     stand_dummies(lobby, ctx, key);
@@ -1219,7 +1219,7 @@ fn join(lobby: &mut Lobby, ctx: &mut Ctx, link: Entity, key: RoomKey) -> Result<
     guest.ready = false;
     guest.satchel = Satchel { gold: gold.unwrap_or_default(), ..default() };
     info!(room = key.0, guest = guest.id, "joined a room");
-    ctx.commands.entity(link).insert(lobby.nets_of(link, Some(net)));
+    ctx.commands.entity(link).try_insert(lobby.nets_of(link, Some(net)));
     enter_arena(lobby, ctx, link);
     Ok(())
 }

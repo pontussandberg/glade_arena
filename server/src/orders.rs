@@ -98,7 +98,7 @@ pub(super) fn fall_into_chasms(
         if health.0 > 0 && lobby.map(room).fell_in(pos.0, motion.height) {
             health.0 = 0;
             info!(victim = ?id.0, "fell into a chasm");
-            commands.entity(entity).insert(Dead { respawn_at: now + RESPAWN_TICKS, placed: false, killer: id.0 });
+            commands.entity(entity).try_insert(Dead { respawn_at: now + RESPAWN_TICKS, placed: false, killer: id.0 });
         }
     }
 }

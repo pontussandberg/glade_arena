@@ -168,7 +168,7 @@ pub(super) fn damage(
         } else {
             debug!(target: "arena_server", killer = ?by, victim = ?id, with, "kill");
         }
-        commands.entity(player).insert(Dead { respawn_at: now + RESPAWN_TICKS, placed: false, killer: by });
+        commands.entity(player).try_insert(Dead { respawn_at: now + RESPAWN_TICKS, placed: false, killer: by });
     }
     log.0.push(Landed { attacker: by, class, side, victim: player, victim_id: id, at, amount, killed, source, primed: blow.sure_crit, shot });
 }

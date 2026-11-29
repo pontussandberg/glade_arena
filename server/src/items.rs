@@ -303,7 +303,7 @@ pub(super) fn tick_items(
                 if health.0 > 0 && !sheltered && id.0 != zone.by.id && !owns(zone.by.id, decoy) && foes(zone.by.side, (*room, *team)) && pos.0.distance(zone.at) <= zone.radius + PLAYER_RADIUS * class.def().hit_size(elite) {
                     let next = pos.0.move_towards(zone.at, zone.pull * TICK_DT);
                     if lobby.map(room).line_walkable(pos.0, next) {
-                        commands.entity(entity).insert(Pos(next));
+                        commands.entity(entity).try_insert(Pos(next));
                     }
                 }
             }
