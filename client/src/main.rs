@@ -19,6 +19,7 @@ fn main() {
 
     let settings = client_settings();
     let mut app = App::new();
+    app.set_error_handler(soft_commands);
     // `ARENA_BACKGROUND=1` (native): a small window, drawn at a low frame rate, for a bot played
     // beside a client being measured, taking as little of the machine from it as it can.
     #[cfg(not(target_family = "wasm"))]
@@ -172,4 +173,15 @@ fn bot_plays() -> Option<bool> {
     #[cfg(not(target_family = "wasm"))]
     let bot = std::env::var("ARENA_BOT").ok();
     bot.map(|bot| bot == "stand")
+}
+
+/// What a failed command does in the game a player is in: it's said in the log, and the game
+/// goes on. Most are news from the server about something that has just gone (a fighter
+/// removed in the frame its health changed), and stopping for one ends the player's game.
+/// Anything else that fails (a system, an observer) still stops it, as it would by default.
+fn soft_commands(error: bevy::ecs::error::BevyError, context: bevy::ecs::error::ErrorContext) {
+    match context {
+        bevy::ecs::error::ErrorContext::Command { .. } => bevy::ecs::error::warn(error, context),
+        _ => bevy::ecs::error::match_severity(error, context),
+    }
 }
