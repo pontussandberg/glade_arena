@@ -493,6 +493,8 @@ fn drape(
                     Mesh3d(mote_mesh.0.clone()),
                     MeshMaterial3d(cloth.mote.clone()),
                     Transform::from_translation(chain[k] + jitter).with_scale(Vec3::ZERO),
+                    // A speck of light: drawn into the shadow pass too, each was two draws for no shadow to see.
+                    bevy::light::NotShadowCaster,
                 ));
             }
         }
