@@ -610,7 +610,7 @@ pub(crate) fn sparkle(commands: &mut Commands, art: &FxArt, now: f32, at: Vec3, 
             (art.glint.clone(), Part::new(now, [0.03, 0.05, 0.18], Ink::Spark, from).size(0.3 + 0.2 * r(3)).facing(r(4) * std::f32::consts::TAU).grow(0.3).shrink(0.2).spin(6.0))
         }
         Sparkle::Burn => {
-            let from = at.with_y(0.05) + round(1, 0.3 * r(2).sqrt());
+            let from = at + Vec3::Y * 0.05 + round(1, 0.3 * r(2).sqrt());
             let rise = Motion::Thrown { velocity: Vec3::Y * (0.8 + 0.5 * r(3)), gravity: -0.2, tumble: Vec3::ZERO };
             put(commands, &art.mote, Part::new(now, [0.05, 0.3, 0.7], Ink::PoisonLight, from + Vec3::Y * 0.2).size(0.04 + 0.03 * r(5)).motion(rise).flicker(0.4).shrink(0.3));
             // The tongue lies along +X: stood up, leaning a little.

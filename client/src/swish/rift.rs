@@ -392,7 +392,7 @@ pub(super) fn burn_in_rifts(
         let feet = crate::render::shown_height(map.map(), motion, predicted, pos.0);
         if health.alive() && zones.iter().any(|(_, zone)| now < zone.until && foe(zone) && zone.rift.holds(map.map(), (pos.0, feet, class.def().hit_size(elite)), zone.tick)) {
             k = k.wrapping_add(1);
-            crate::fx::sparkle(&mut commands, &art, now, to_world(pos.0, 0.0), crate::fx::Sparkle::Burn, k);
+            crate::fx::sparkle(&mut commands, &art, now, to_world(pos.0, feet), crate::fx::Sparkle::Burn, k);
         }
     }
 }

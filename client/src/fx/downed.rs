@@ -29,17 +29,20 @@ pub(super) fn mark_downed(
     mut commands: Commands,
     time: Res<Time>,
     art: Res<FxArt>,
-    downed: Query<(Entity, &Pos, &Downed)>,
+    map: Res<crate::rooms::CurrentMap>,
+    downed: Query<(Entity, &Pos, &Downed, Option<&arena_shared::protocol::Motion>, Option<&crate::render::PredictedWalk>)>,
     mut marks: Query<(Entity, &mut DownMark, &mut Transform)>,
     mut fills: Query<&mut Transform, Without<DownMark>>,
 ) {
     let now = time.elapsed_secs();
+    // On what they lie on (a terrace, a roof, a riverbed), not the plane it all stands on.
+    let lies_at = |pos: &Pos, motion, predicted| arena::to_world(pos.0, crate::render::ground_under(map.map(), motion, predicted, pos.0));
     for (mark, mut down, mut transform) in &mut marks {
-        let Ok((_, pos, downed)) = downed.get(down.of) else {
+        let Ok((_, pos, downed, motion, predicted)) = downed.get(down.of) else {
             commands.entity(mark).despawn();
             continue;
         };
-        let at = arena::to_world(pos.0, 0.0);
+        let at = lies_at(pos, motion, predicted);
         transform.translation = at;
         if let Ok(mut fill) = fills.get_mut(down.fill) {
             let r = REVIVE_RADIUS * CROSS_REACH * downed.rescue;
@@ -54,7 +57,7 @@ pub(super) fn mark_downed(
             put(&mut commands, &art.mote, Part::new(now, [0.15, 0.9, 1.6], Ink::Heal, from).size(0.06 + 0.05 * noise(k, 4)).motion(rise).flicker(0.3).shrink(0.2));
         }
     }
-    for (fighter, pos, _) in &downed {
+    for (fighter, pos, _, motion, predicted) in &downed {
         if marks.iter().any(|(_, mark, _)| mark.of == fighter) {
             continue;
         }
@@ -66,7 +69,7 @@ pub(super) fn mark_downed(
         let fill = Transform::from_xyz(0.0, 0.05, 0.0).with_scale(Vec3::new(0.0, 1.0, 0.0));
         let fill = commands.spawn((Mesh3d(art.cross.clone()), MeshMaterial3d(art.ink(Ink::Heal, 0.0).clone()), fill, NotShadowCaster, NotShadowReceiver)).id();
         commands
-            .spawn((DownMark { of: fighter, fill, wisp_at: 0.0 }, Transform::from_translation(arena::to_world(pos.0, 0.0)), Visibility::Inherited))
+            .spawn((DownMark { of: fighter, fill, wisp_at: 0.0 }, Transform::from_translation(lies_at(pos, motion, predicted)), Visibility::Inherited))
             .add_children(&[pool, outline, fill]);
     }
 }
