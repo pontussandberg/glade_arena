@@ -98,6 +98,11 @@ pub(crate) fn load_take() -> Result<Take, &'static str> {
     if take.ticks.is_empty() {
         return Err("The saved take is empty");
     }
+    // Its class is a place in the class file as it was when recorded: one that's no longer a hero
+    // (or no longer there at all) isn't played back as whatever stands there now.
+    if take.class.pickable().is_none() || !take.start.is_finite() {
+        return Err("The saved take is from an older version: record a new one");
+    }
     Ok(take)
 }
 
