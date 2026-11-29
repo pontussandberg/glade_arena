@@ -434,11 +434,15 @@ fn dash_sounds(
 /// lower; a monster's shuffle is softer still.
 fn footstep_sounds(
     map: Res<crate::rooms::CurrentMap>,
-    steps: Query<(&arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, Has<crate::Me>), Changed<crate::rig::Footfalls>>,
+    steps: Query<(&arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, Has<crate::Me>, Ref<crate::rig::Footfalls>), Changed<crate::rig::Footfalls>>,
     mut queue: ResMut<SoundQueue>,
 ) {
     use arena_shared::map::{Map, Tile};
-    for (pos, class, is_me) in &steps {
+    for (pos, class, is_me, footfalls) in &steps {
+        // A figure just given its count has taken no step (a pack come into view all stepped at once).
+        if footfalls.is_added() {
+            continue;
+        }
         let surface = match map.map().get(Map::tile_of(pos.0)) {
             Tile::Bridge | Tile::Planks => Surface::Wood,
             Tile::Path | Tile::Wall | Tile::Rock => Surface::Stone,
