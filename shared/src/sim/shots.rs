@@ -100,31 +100,51 @@ fn projectile_falling(projectile: &Projectile, flown: f32) -> f32 {
 /// water and chasms don't stop shots), or off the map (the forest all round).
 pub fn projectile_expired(map: &Map, pos: Vec2, projectile: &Projectile, tick: u32) -> bool {
     let shot = shot(projectile);
-    let before = tick as f32 - 1.0;
-    let flew = ((projectile_pos(projectile, before), projectile_height(projectile, before)), (pos, projectile_height(projectile, tick as f32)));
-    tick.saturating_sub(projectile.spawn_tick) >= shot.lifetime_ticks() || map.shot_meets(flew.0, flew.1)
+    let (from, (_, high)) = last_stretch(projectile, tick);
+    tick.saturating_sub(projectile.spawn_tick) >= shot.lifetime_ticks() || map.shot_meets(from, (pos, high))
+}
+
+/// The stretch a projectile flies on its way to `tick` from the tick before: where it is, and how
+/// high, at each end.
+fn last_stretch(projectile: &Projectile, tick: u32) -> ((Vec2, f32), (Vec2, f32)) {
+    let at = |tick: f32| (projectile_pos(projectile, tick), projectile_height(projectile, tick));
+    (at(tick as f32 - 1.0), at(tick as f32))
 }
 
 /// Where a projectile spent at `tick` (`projectile_expired`) ends: on or against what it met on
 /// its way there from the tick before (`Map::shot_end`), or, spent at its range in the air, on
 /// what's under it.
 pub fn projectile_end(map: &Map, projectile: &Projectile, tick: u32) -> ShotEnd {
-    let before = tick as f32 - 1.0;
-    let a = (projectile_pos(projectile, before), projectile_height(projectile, before));
-    let b = (projectile_pos(projectile, tick as f32), projectile_height(projectile, tick as f32));
-    map.shot_end(a, b).unwrap_or_else(|| ShotEnd { at: b.0, height: map.surface_under(b.0, b.1), wall: None })
+    projectile_met_map(map, projectile, tick).map_or_else(
+        || {
+            let (_, (at, high)) = last_stretch(projectile, tick);
+            ShotEnd { at, height: map.surface_under(at, high), wall: None }
+        },
+        |(_, end)| end,
+    )
 }
 
 /// When (a fractional tick) and where a projectile spent at `tick` met the map on its way there
 /// from the tick before (`Map::shot_end`); `None` for one spent in the air at its range. Its
 /// flight ends there: what lies on past it wasn't flown.
 pub fn projectile_met_map(map: &Map, projectile: &Projectile, tick: u32) -> Option<(f32, ShotEnd)> {
-    let before = tick as f32 - 1.0;
-    let a = (projectile_pos(projectile, before), projectile_height(projectile, before));
-    let b = (projectile_pos(projectile, tick as f32), projectile_height(projectile, tick as f32));
+    let (a, b) = last_stretch(projectile, tick);
     let end = map.shot_end(a, b)?;
     let along = (end.at.distance(a.0) / a.0.distance(b.0).max(1e-6)).clamp(0.0, 1.0);
-    Some((before + along, end))
+    Some((tick as f32 - 1.0 + along, end))
+}
+
+/// How far over a top a shot came down on `map_stands_before` looks from: the end lies right on
+/// that top, which counts as within it.
+const OVER_WHAT_IT_LANDED_ON: f32 = 0.02;
+
+/// Whether the map stands between where a shot ended against it (`projectile_met_map`) and a
+/// body's `middle` (where, and how high): one it does isn't struck by that shot. Seen from just
+/// short of a side it flew into, and from just over a top it came down on, so what it ended on
+/// hides only who is behind or under it, not one standing on it or before it.
+pub fn map_stands_before(map: &Map, end: &ShotEnd, middle: (Vec2, f32)) -> bool {
+    let over = if end.wall.is_none() { OVER_WHAT_IT_LANDED_ON } else { 0.0 };
+    map.shot_meets((end.at, end.height + over), middle)
 }
 
 /// Whether a projectile hits a body at `player_pos` whose feet are `feet` over the gameplay
