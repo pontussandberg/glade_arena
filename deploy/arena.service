@@ -17,6 +17,8 @@ Environment=ARENA_TLS_KEY=/var/lib/arena/tls/key.pem
 # Plain lines in the journal (no color codes). For a log collector: ARENA_LOG_FORMAT=json.
 # More detail (every hit): RUST_LOG=info,arena_server=debug,lightyear=warn.
 Environment=NO_COLOR=1
+# A panic says where it came from, not just where it ended.
+Environment=RUST_BACKTRACE=1
 Restart=always
 RestartSec=2
 NoNewPrivileges=true
