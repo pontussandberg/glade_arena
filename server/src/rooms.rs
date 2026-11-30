@@ -184,6 +184,9 @@ struct Room {
     start: Option<Vec2>,
     /// A run against the waves of one's own: never listed, no one joins.
     solo: bool,
+    /// Made in the browser as a lobby its members ready up in before its leader starts it: where
+    /// they're back, to go again, once a run of theirs is lost (`Lobby::back_to_the_lobby`).
+    lobbied: bool,
     /// Only those who give it join.
     password: Option<String>,
     /// Links, in the order they joined.
@@ -451,7 +454,30 @@ impl Lobby {
         self.list_changed = true;
     }
 
-    /// Room `key`'s run is lost: onto the leaderboards; its end shows until each leaves.
+    /// Room `key`'s lost run has been shown long enough: if it's a lobby's, the match is over and
+    /// everyone is back in the lobby as before its start, to ready up and go again (their
+    /// fighters gone: who's left to remove, and what of the room's own to keep, are handed
+    /// back). A solo run's or a quick-joined room's end shows until each leaves, as it did.
+    pub(crate) fn back_to_the_lobby(&mut self, key: RoomKey) -> Option<Vec<Entity>> {
+        let room = self.rooms.get_mut(&key).filter(|room| room.lobbied && room.started)?;
+        room.started = false;
+        room.run = None;
+        room.shown_run = None;
+        room.changed = true;
+        self.list_changed = true;
+        info!(room = key.0, "the run is over: back in the lobby");
+        for member in room.members.clone() {
+            if let Some(guest) = self.guests.get_mut(&member) {
+                guest.playing = false;
+                guest.ready = false;
+                guest.fighter = None;
+            }
+        }
+        Some(self.rooms[&key].things.clone())
+    }
+
+    /// Room `key`'s run is lost: onto the leaderboards; its end shows a while, then a lobby's
+    /// members are back in it (`back_to_the_lobby`), and anyone else's shows until they leave.
     pub(crate) fn lose_run(&mut self, key: RoomKey) {
         if let Some(room) = self.rooms.get_mut(&key) {
             if let Some(run) = &room.run {
@@ -674,7 +700,9 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             // Each mode on its own maps (`Mode::maps`).
             let map = mode.fit_map(map);
             let key = create(lobby, allocator, ctx, link, name, mode, map);
-            lobby.rooms.get_mut(&key).expect("just made").password = password.as_deref().and_then(clean_password);
+            let room = lobby.rooms.get_mut(&key).expect("just made");
+            room.password = password.as_deref().and_then(clean_password);
+            room.lobbied = true;
             // A lobby's match is won by kills (a quick-joined room's never ends); the waves'
             // goes on until the party falls.
             if !mode.pve() {
@@ -1177,6 +1205,7 @@ fn create(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, leade
         practice: false,
         start: None,
         solo: false,
+        lobbied: false,
         password: None,
         members: Vec::new(),
         things,

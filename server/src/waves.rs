@@ -44,6 +44,8 @@ const CHEST_GOLD_GROWTH: u32 = 10;
 const FIRST_SHOP_TICKS: u32 = 25 * TICK_HZ as u32;
 const SHOP_TICKS: u32 = 30 * TICK_HZ as u32;
 const READY_TICKS: u32 = 3 * TICK_HZ as u32;
+/// How long a lost run's end is shown in the arena before a lobby's members are back in the lobby.
+const OVER_SHOWN_TICKS: u32 = 8 * TICK_HZ as u32;
 /// How long a player coming back can't be hurt (nor is gone for), so they're not caught at once,
 /// and how far round them monsters are flung back as they do.
 const SHELTER_TICKS: u32 = 3 * TICK_HZ as u32;
@@ -152,6 +154,8 @@ pub(crate) struct Run {
     deaths: u32,
     /// A wave has come: the run is under way, and no one joins it any more.
     pub(crate) fought: bool,
+    /// The tick it was lost on (`RunPhase::Over`): its end is shown from then.
+    over_at: u32,
     /// Everyone was ready: the wave comes at this tick (sooner than the shop's own end), unless
     /// someone isn't any more.
     ready_by: Option<u32>,
@@ -192,6 +196,7 @@ impl Run {
             rng: wave_chances(wave),
             deaths: 0,
             fought: false,
+            over_at: 0,
             ready_by: None,
             from: wave,
             party: Vec::new(),
@@ -339,6 +344,10 @@ fn scatter_chests(commands: &mut Commands, room: InRoom, map: &Map, party_at: &[
     spots.into_iter().take(count).map(|at| spawn_pickup(commands, room, at, PickupKind::Chest)).collect()
 }
 
+/// Everything a match puts in a room's arena that goes when the match does: fighters, monsters
+/// and dummies, and shots (not what lies on its map, nor the merchant: `Room::things`).
+type OfTheMatch<'w, 's> = Query<'w, 's, (Entity, &'static InRoom), Or<(With<PlayerId>, With<Projectile>)>>;
+
 type Party<'w, 's> = Query<'w, 's, (&'static ControlledBy, &'static InRoom, &'static Pos, &'static mut Health, &'static MaxHealth, Option<&'static mut Dead>), With<Satchel>>;
 
 /// Runs each room's run: the shop's countdown, the wave's spawning, a wave cleared, the run lost.
@@ -349,6 +358,7 @@ pub(super) fn run_waves(
     mut lobby: ResMut<Lobby>,
     mut party: Party,
     mobs: Query<&InRoom, (With<Mob>, Without<Dead>)>,
+    of_the_match: OfTheMatch,
 ) {
     let now = timeline.tick().0;
     let mut alive: HashMap<RoomKey, u32> = HashMap::new();
@@ -357,13 +367,13 @@ pub(super) fn run_waves(
     }
     for (key, room) in lobby.runs() {
         let alive = alive.get(&key).copied().unwrap_or(0);
-        step_run(&mut commands, &mut lobby, &mut party, now, room, alive);
+        step_run(&mut commands, &mut lobby, &mut party, &of_the_match, now, room, alive);
         lobby.refresh_run(key, now);
     }
 }
 
 /// One tick of `room`'s run (`run_waves`), `alive` monsters about.
-fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: u32, room: InRoom, alive: u32) {
+fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, of_the_match: &OfTheMatch, now: u32, room: InRoom, alive: u32) {
     let key = room.key;
     let map = lobby.map(&room);
     let members = lobby.party(key);
@@ -432,6 +442,7 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: 
             let out = party.iter().filter(|(_, r, ..)| **r == room).all(|(.., dead)| dead.is_some_and(|dead| dead.respawn_at >= UNTIL_CLEARED));
             if !fighters.is_empty() && out {
                 run.phase = RunPhase::Over { reached: wave };
+                run.over_at = now;
                 run.clear_chests(commands);
                 info!(room = key.0, wave, "the run is lost");
                 lobby.lose_run(key);
@@ -481,7 +492,16 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: 
                 }
             }
         }
-        RunPhase::Over { .. } => {}
+        RunPhase::Over { .. } => {
+            // Shown a while, then a lobby's run is cleared away and its members are back in it.
+            if now >= run.over_at + OVER_SHOWN_TICKS
+                && let Some(kept) = lobby.back_to_the_lobby(key)
+            {
+                for (thing, _) in of_the_match.iter().filter(|(thing, r)| **r == room && !kept.contains(thing)) {
+                    commands.entity(thing).try_despawn();
+                }
+            }
+        }
     }
 }
 
