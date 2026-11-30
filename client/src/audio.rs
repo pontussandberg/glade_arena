@@ -564,6 +564,8 @@ mod web {
         ambience_on: bool,
         /// Windup sounds lingering until their attack goes off, by whose (`Sound::voice`).
         lingering: HashMap<lightyear::prelude::PeerId, Lingering>,
+        /// When each sound of the last `VOICE_SECONDS` was started (`MOST_VOICES`).
+        started: std::collections::VecDeque<f64>,
     }
 
     /// A windup's sound still playing, waiting on its release: its source and its level.
@@ -585,6 +587,12 @@ mod web {
     /// how far apart they start, so a cleared swarm crackles instead of phasing into one blast.
     const VOICES: usize = 3;
     const STAGGER: f64 = 0.014;
+    /// The most sounds started within `VOICE_SECONDS` (about as long as one is heard, so about
+    /// how many sound at once): past it only the loudest of what's asked for start, the quietest
+    /// dropped. Per frame alone, a swarm's sounds came to as many as the frames a second allowed,
+    /// each a handful of nodes made on the thread that draws.
+    const MOST_VOICES: usize = 32;
+    const VOICE_SECONDS: f64 = 0.5;
     /// How far to the side a sound off to one side is put (1: all the way): never in one ear
     /// only.
     const PAN_WIDTH: f32 = 0.8;
@@ -689,6 +697,7 @@ mod web {
         placed.sort_by(|a, b| a.0.kind.cmp(&b.0.kind).then(b.1.total_cmp(&a.1)));
         let mut k = 0;
         let mut kind = None;
+        let mut chosen: Vec<(&Sound, f32, f64, Place)> = Vec::new();
         for &(sound, gain, place) in &placed {
             k = if Some(sound.kind) == kind { k + 1 } else { 0 };
             kind = Some(sound.kind);
@@ -697,7 +706,18 @@ mod web {
             }
             let crowd = placed.iter().filter(|s| s.0.kind == sound.kind).count();
             let gain = gain * (1.0 + (crowd.saturating_sub(VOICES) as f32) * 0.1).min(1.6);
-            out.play(sound, gain.min(1.0), sound.delay as f64 + k as f64 * STAGGER, place);
+            chosen.push((sound, gain.min(1.0), sound.delay as f64 + k as f64 * STAGGER, place));
+        }
+        // No more at once than `MOST_VOICES`: the loudest of these, as many as there's room for.
+        let now = out.ctx.current_time();
+        while out.started.front().is_some_and(|at| now - at > VOICE_SECONDS) {
+            out.started.pop_front();
+        }
+        chosen.sort_by(|a, b| b.1.total_cmp(&a.1));
+        chosen.truncate(MOST_VOICES.saturating_sub(out.started.len()));
+        for (sound, gain, delay, place) in chosen {
+            out.started.push_back(now);
+            out.play(sound, gain, delay, place);
         }
     }
 
@@ -781,7 +801,7 @@ mod web {
             let recordings: Samples = Rc::default();
             load_samples(&ctx, &recordings);
             let bus = squeeze.clone().into();
-            Some(AudioOut { ctx, master, squeeze, bus, noise, samples: recordings, seed: 1, ambience_on: false, lingering: HashMap::new() })
+            Some(AudioOut { ctx, master, squeeze, bus, noise, samples: recordings, seed: 1, ambience_on: false, lingering: HashMap::new(), started: default() })
         }
 
         /// A sound's own way into the mix, from where it is (`Place`): panned to its side, and

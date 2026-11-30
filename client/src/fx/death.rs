@@ -8,7 +8,7 @@ use std::f32::consts::TAU;
 use super::*;
 use crate::Me;
 use crate::arena::to_world;
-use crate::audio::{Reach, Sfx, SoundQueue, heard};
+use crate::audio::{Reach, Sfx, SoundQueue};
 use crate::camera::Shake;
 use crate::swish::noise;
 
@@ -39,12 +39,12 @@ pub(super) fn burst_deaths(
     mut sounds: ResMut<SoundQueue>,
     me: Query<&Pos, With<Me>>,
     map: Res<crate::rooms::CurrentMap>,
-    mut fighters: Query<(Entity, &ClassId, &Pos, &Health, Option<&mut SeenAlive>, Has<Elite>, Option<&arena_shared::protocol::Motion>), Changed<Health>>,
+    mut fighters: Query<(Entity, &ClassId, &Pos, &Health, Option<&mut SeenAlive>, Has<Elite>, Option<&arena_shared::protocol::Motion>, Option<&arena_shared::protocol::RecentHits>), Changed<Health>>,
     mut seed: Local<u32>,
     mut chain: Local<(f32, u32)>,
 ) {
     let now = time.elapsed_secs();
-    for (fighter, class, pos, health, seen, elite, motion) in &mut fighters {
+    for (fighter, class, pos, health, seen, elite, motion, hits) in &mut fighters {
         let Some(mut seen) = seen else {
             commands.entity(fighter).insert(SeenAlive(health.alive()));
             continue;
@@ -73,8 +73,11 @@ pub(super) fn burst_deaths(
             match def.is_boss() {
                 true => sounds.push(Sfx::BossKill, 1.0),
                 false => {
-                    let gain = (0.3 + 0.7 * heard(away, Reach::Combat)) * if elite { 1.0 } else { 0.8 };
-                    sounds.add(Sfx::Kill, gain).pitched(1.0 + CHAIN_STEP * chain.1 as f32);
+                    // Where it fell, as far as a fight carries; our own kill (the last blow was
+                    // ours) as far as our own doing does, so it's never quite unheard.
+                    let killer = hits.and_then(|hits| hits.0.last()).and_then(|hit| hit.by);
+                    let gain = if elite { 1.0 } else { 0.8 };
+                    sounds.add(Sfx::Kill, gain).from(pos.0, Reach::Combat).by(killer).pitched(1.0 + CHAIN_STEP * chain.1 as f32);
                 }
             }
             if bounty {
