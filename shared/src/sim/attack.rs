@@ -1,6 +1,6 @@
 //! Auto-attacks: started, winding up, going off (a swing or a shot) or lost to a knock-up, and
-//! whether a swing reaches a target. Nothing a player does cancels one: once started, it goes
-//! off.
+//! whether a swing reaches a target. Only a roll of its player's cancels one (`rolls_through`):
+//! else, once started, it goes off.
 
 use super::*;
 
@@ -9,7 +9,7 @@ use lightyear::prelude::PeerId;
 use crate::classes::{AttackKind, ClassId};
 use crate::config::BODY_HEIGHT;
 use crate::map::{CLIMB, Map};
-use crate::protocol::{AttackState, LastSwing, PlayerInput, Projectile, Swing};
+use crate::protocol::{AttackState, LastSwing, PlayerInput, Projectile, Rolling, Swing};
 
 /// What an auto-attack produces.
 pub enum Attack {
@@ -116,8 +116,16 @@ pub fn walked_input(input: &PlayerInput, attack: &AttackState) -> PlayerInput {
     PlayerInput { sprint: input.sprint && attack.winding_up().is_none(), ..*input }
 }
 
-/// Knocked up, an attack still winding up is lost: it never goes off, and the next may start at
-/// once. One that has gone off is left be (its timer runs on). Nothing else interrupts one.
+/// Whether a fighter is rolling at `tick`, and so not attacking (`Rolling::at`): the roll loses
+/// an attack that was winding up (`interrupt_attack`), and none starts till it's over. The
+/// server and our prediction both ask here.
+pub fn rolls_through(rolling: &Rolling, tick: u32) -> bool {
+    rolling.at(tick).is_some()
+}
+
+/// Knocked up (or rolling: `rolls_through`), an attack still winding up is lost: it never goes
+/// off, and the next may start at once. One that has gone off is left be (its timer runs on).
+/// Nothing else interrupts one.
 pub fn interrupt_attack(mut state: AttackState) -> AttackState {
     if state.winding_up().is_some() {
         state.swing = None;

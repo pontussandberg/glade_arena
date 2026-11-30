@@ -14,7 +14,7 @@ pub const SERVER_PORT: u16 = 5888;
 pub const GAME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Includes the class file's hash: clients built with different class numbers can't connect.
-pub const PROTOCOL_ID: u64 = 0xA4E7_000F ^ crate::classes::classes_hash();
+pub const PROTOCOL_ID: u64 = 0xA4E7_0010 ^ crate::classes::classes_hash();
 /// Netcode key shared by server and client. Fine for local dev; real auth will have the
 /// account service mint connect tokens instead (see README).
 pub const DEV_PRIVATE_KEY: [u8; 32] = [0; 32];
@@ -89,7 +89,7 @@ pub const AIR_CONTROL_SPEED: f32 = 0.6;
 /// sped up toward, and how hard, not how fast it's going, so it slows to it on the ground in a
 /// few steps and hardly at all in the air.
 pub const DRAW_SPEED: f32 = 0.5;
-// Stamina (`protocol::Stamina`): the one bar a fighter's movement spends, sprinting.
+// Stamina (`protocol::Stamina`): the one bar a fighter's movement spends, sprinting and rolling.
 /// How many times as fast as it walks a fighter sprints, and how long a full bar lasts it.
 pub const SPRINT_SPEED: f32 = 1.33;
 pub const SPRINT_TICKS: u32 = 4 * TICK_HZ as u32;
@@ -100,6 +100,15 @@ pub const STAMINA_REFILL_TICKS: u32 = 3 * TICK_HZ as u32;
 /// How much of the bar (a share of it) a sprint needs to start: one that ran the bar empty
 /// starts again only once this much has come back, not in fits with every drop that has.
 pub const SPRINT_RESERVE: f32 = 0.2;
+// A roll (`protocol::Rolling`): a quick burst over the ground, sideways of where the camera
+// looks, on the same stamina. It dodges by getting out of the way: nothing it's hit by misses.
+/// How many times as fast as it walks a fighter rolls, and for how long: together, how far.
+pub const ROLL_SPEED: f32 = 2.0;
+pub const ROLL_TICKS: u32 = 3 * TICK_HZ as u32 / 8;
+/// How much of the bar (a share of it) a roll costs: with less left there's no roll.
+pub const ROLL_COST: f32 = 0.25;
+/// How long after a roll is over before the next may start.
+pub const ROLL_LOCKOUT_TICKS: u32 = TICK_HZ as u32 / 4;
 /// How far below a walker's feet the ground may fall away in a tick and still be walked down
 /// (a slope); farther is a ledge, stepped off into the air.
 pub const STEP_DOWN: f32 = 0.4;

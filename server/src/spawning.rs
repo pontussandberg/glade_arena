@@ -64,7 +64,7 @@ pub(super) fn fighter(id: PeerId, class: ClassId, room: InRoom, team: Team, at: 
         (Health(class.def().max_hp), MaxHealth(class.def().max_hp)),
         (Chilled::default(), Hasted::default(), Frenzy::default(), Fury::default(), RecentHits::default()),
         (AttackState::default(), Cooldowns::default(), Dashing::default(), arena_shared::protocol::Motion::default(), LastSwing::default(), Walking::default(), WalkOrders::default()),
-        Stamina::default(),
+        (Stamina::default(), Rolling::default()),
     )
 }
 
@@ -136,10 +136,10 @@ pub(super) fn respawn(
     mut commands: Commands,
     timeline: Res<LocalTimeline>,
     // Dummies come back on the spot instead (`restore_dummies`); zombies don't (`bury_zombies`).
-    mut dead: Query<(Entity, &MaxHealth, &mut Health, (&mut Chilled, &mut Hasted, &mut Frenzy, &mut Fury), &mut AttackState, (&mut Cooldowns, &mut Dashing, &mut Stamina), &mut Dead), (Without<Dummy>, Without<Zombie>, Without<Decoy>, Without<crate::replays::Replay>)>,
+    mut dead: Query<(Entity, &MaxHealth, &mut Health, (&mut Chilled, &mut Hasted, &mut Frenzy, &mut Fury), &mut AttackState, (&mut Cooldowns, &mut Dashing, &mut Stamina, &mut Rolling), &mut Dead), (Without<Dummy>, Without<Zombie>, Without<Decoy>, Without<crate::replays::Replay>)>,
 ) {
     let now = timeline.tick().0;
-    for (player, max, mut health, (mut chilled, mut hasted, mut frenzy, mut fury), mut attack, (mut cooldowns, mut dashing, mut stamina), mut dead) in &mut dead {
+    for (player, max, mut health, (mut chilled, mut hasted, mut frenzy, mut fury), mut attack, (mut cooldowns, mut dashing, mut stamina, mut rolling), mut dead) in &mut dead {
         if !dead.placed && now + PLACE_BEFORE_RESPAWN_TICKS >= dead.respawn_at {
             dead.placed = true;
             commands.entity(player).try_insert(NeedsSpawnPoint);
@@ -156,6 +156,7 @@ pub(super) fn respawn(
             *cooldowns = Cooldowns { free: cooldowns.free, ..default() };
             *dashing = Dashing::default();
             stamina.set_if_neq(Stamina::default());
+            rolling.set_if_neq(Rolling::default());
             commands.entity(player).remove::<Dead>();
             debug!(target: "arena_server", ?player, "respawned");
         }

@@ -7,8 +7,8 @@ use lightyear::prelude::PeerId;
 
 use crate::classes::{AbilityKind, ClassId};
 use crate::map::{Map, STEP_UP};
-use crate::config::{AIR_ACCEL, AIR_CONTROL_SPEED, GRAVITY, GROUND_ACCEL, GROUND_FRICTION, JUMP_HEIGHT, RISE_GRAVITY, SPRINT_SPEED, STEP_DOWN, STOP_SPEED};
-use crate::protocol::{AttackState, Chilled, Dashing, Hasted, LastSwing, Motion, PlayerInput, Stamina, Waygate};
+use crate::config::{AIR_ACCEL, AIR_CONTROL_SPEED, GRAVITY, GROUND_ACCEL, GROUND_FRICTION, JUMP_HEIGHT, RISE_GRAVITY, ROLL_SPEED, SPRINT_SPEED, STEP_DOWN, STOP_SPEED};
+use crate::protocol::{AttackState, Chilled, Dashing, Hasted, LastSwing, Motion, PlayerInput, Roll, Rolling, Stamina, Waygate};
 
 /// Advance a player one tick on `map`: straight the way its keys walk it, or else toward the
 /// point it was told to walk to (point-and-click), pathfinding there. Unreachable or missing
@@ -49,12 +49,12 @@ pub fn move_player(
     attack: &AttackState,
     dashing: &mut Dashing,
     motion: &mut Motion,
-    stamina: &mut Stamina,
+    (stamina, rolling): (&mut Stamina, &mut Rolling),
     chilled: &Chilled,
     hasted: &Hasted,
     tick: u32,
 ) -> Vec2 {
-    move_player_boosted(map, pos, input, class, attack, dashing, motion, stamina, chilled, hasted, tick, 1.0)
+    move_player_boosted(map, pos, input, class, attack, dashing, motion, (stamina, rolling), chilled, hasted, tick, 1.0)
 }
 
 /// `move_player`, its walking (not its dashing) `boost` times as fast: standing in its own rift.
@@ -76,6 +76,15 @@ pub fn move_player(
 /// the ground, and spends its `stamina` each tick it does; any other tick the stamina rests, and
 /// fills (`Stamina::step`). Not in the air, standing, dashing or held, where it would spend for
 /// nothing.
+///
+/// A roll (`input.roll`, a press) starts from the ground if nothing holds it, it isn't dashing,
+/// its last roll is a while over (`Rolling::ready`) and its stamina pays for it
+/// (`Stamina::roll`); else the press is dropped. While it lasts the fighter is thrown that way
+/// at its pace (`ROLL_SPEED` times its walk, slowed and hasted and bogged down as its walk is),
+/// whatever its keys ask: stepped as a walk is, so what stops a walk stops it and a ledge it
+/// goes off it falls from; and no jumping meanwhile. Over, it leaves the fighter going that
+/// fast that way (`motion`), for the ground to slow as it does anything faster than a walk.
+/// Held in place or dashing off, a roll under way is over there and then.
 #[allow(clippy::too_many_arguments)]
 pub fn move_player_boosted(
     map: &Map,
@@ -85,7 +94,7 @@ pub fn move_player_boosted(
     attack: &AttackState,
     dashing: &mut Dashing,
     motion: &mut Motion,
-    stamina: &mut Stamina,
+    (stamina, rolling): (&mut Stamina, &mut Rolling),
     chilled: &Chilled,
     hasted: &Hasted,
     tick: u32,
@@ -97,15 +106,27 @@ pub fn move_player_boosted(
     let feet = motion.height;
     // Still going up, it's in the air, whatever it brushed the top of on the way.
     let grounded = feet <= map.floor_at(pos, feet) + 1e-3 && motion.rise <= 0.0;
+    if held || dashing.0.is_some() {
+        if rolling.at(tick).is_some() {
+            rolling.0 = None;
+        }
+    } else if let Some(dir) = input.roll.try_normalize()
+        && grounded
+        && rolling.ready(tick)
+        && stamina.roll(tick)
+    {
+        rolling.0 = Some(Roll { started_at: tick, dir });
+    }
+    let roll = rolling.at(tick);
     // Leaving the ground this tick, it isn't slowed by it: it takes off as fast as it went.
-    let jumps = input.jumping() && grounded && !held && dashing.0.is_none();
+    let jumps = input.jumping() && grounded && !held && dashing.0.is_none() && roll.is_none();
     // How high its feet are for what's in its way this tick: going up, as high as they get by
     // its end (taking off, as high as the jump lifts them), so it's already up off what it's
     // rising past, and a leap from a chasm's very lip goes out over it.
     let clear = feet + if jumps { jump_speed() } else { motion.rise.max(0.0) } * TICK_DT;
     // Sprinting: only where its keys walk it over the ground this tick.
     let afoot = grounded && !jumps && !held && dashing.0.is_none() && attack.winding_up().is_none() && input.walk != Vec2::ZERO;
-    let sprint = if stamina.step(input.sprint && afoot, tick) { SPRINT_SPEED } else { 1.0 };
+    let sprint = if stamina.step(input.sprint && afoot, roll.is_some(), tick) { SPRINT_SPEED } else { 1.0 };
     let mut next = pos;
     if held {
         motion.along = Vec2::ZERO;
@@ -127,6 +148,9 @@ pub fn move_player_boosted(
         }
         next = dash.step(map, pos, pace * speed, clear);
         motion.along = (next - pos) / TICK_DT;
+    } else if let Some(roll) = roll {
+        let ground = if grounded { map.speed_factor_at(pos) } else { 1.0 };
+        (next, motion.along) = slide(map, pos, roll.dir * class.def().move_speed * ROLL_SPEED * speed * ground, clear);
     } else if attack.winding_up().is_some() {
         motion.along = Vec2::ZERO;
     } else if input.walk != Vec2::ZERO || (motion.along != Vec2::ZERO && input.move_to.is_none()) {
@@ -151,20 +175,7 @@ pub fn move_player_boosted(
             // of a shove each jump that adds up to a sidestep.
             v += if jumps { push * within(v, push, v.length().max(wish_speed)) } else { push };
         }
-        // The step, or each axis of it that's open; a blocked axis stops that part of the motion.
-        let step = v * TICK_DT;
-        if map.line_walkable_at(pos, pos + step, clear) {
-            next = pos + step;
-        } else if map.line_walkable_at(pos, pos + step.with_y(0.0), clear) {
-            next = pos + step.with_y(0.0);
-            v.y = 0.0;
-        } else if map.line_walkable_at(pos, pos + step.with_x(0.0), clear) {
-            next = pos + step.with_x(0.0);
-            v.x = 0.0;
-        } else {
-            v = Vec2::ZERO;
-        }
-        motion.along = v;
+        (next, motion.along) = slide(map, pos, v, clear);
     } else if let Some(target) = input.move_to {
         next = step_player(map, pos, input, class.def().move_speed * speed * boost);
         // Arrived, it stands there: it doesn't slide on past the point.
@@ -196,6 +207,25 @@ pub fn move_player_boosted(
         }
     }
     next
+}
+
+/// A tick's step from `pos` going `v` (m/s), over what's no higher than `clear`: the whole step,
+/// or each axis of it that's open; a blocked axis stops that part of the motion. Where it comes
+/// to, and how it's going then.
+fn slide(map: &Map, pos: Vec2, mut v: Vec2, clear: f32) -> (Vec2, Vec2) {
+    let step = v * TICK_DT;
+    if map.line_walkable_at(pos, pos + step, clear) {
+        return (pos + step, v);
+    }
+    if map.line_walkable_at(pos, pos + step.with_y(0.0), clear) {
+        v.y = 0.0;
+        return (pos + step.with_y(0.0), v);
+    }
+    if map.line_walkable_at(pos, pos + step.with_x(0.0), clear) {
+        v.x = 0.0;
+        return (pos + step.with_x(0.0), v);
+    }
+    (pos, Vec2::ZERO)
 }
 
 /// How much of `push` (0 to 1) can be added to `v` with it still no faster than `most`.

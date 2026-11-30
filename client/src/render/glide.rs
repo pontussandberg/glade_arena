@@ -35,14 +35,19 @@ const PREDICT_MOST_TICKS: u32 = 64;
 pub(crate) struct PredictedWalk {
     /// The latest position, motion and attack from the server, and the tick they're from.
     base: Option<Base>,
-    /// The motion, the attack and the stamina the server last sent, to tell news from the server.
+    /// The motion, the attack, the stamina and the roll the server last sent, to tell news from
+    /// the server.
     motion_seen: Motion,
     attack_seen: AttackState,
     stamina_seen: Stamina,
+    rolling_seen: Rolling,
     /// How high we're predicted to be, over the gameplay plane (`shown_height`).
     pub(crate) height: f32,
     /// How much stamina we're predicted to have left (`Stamina::left`): what our bar shows.
     pub(crate) stamina: f32,
+    /// The roll we're predicted to be in the middle of, if any: which way, and how far through
+    /// it (0 to 1). What our figure is posed by (`rig`), from the key, not the server's word.
+    pub(crate) roll: Option<(Vec2, f32)>,
     /// What it last drew, to tell a new position from the server (anything else) from its own.
     drawn: Vec2,
     /// How far what's drawn still is from the prediction the server's latest position gives.
@@ -87,22 +92,22 @@ fn walk_at(sends: &VecDeque<(u32, Vec2)>, tick: u32) -> Vec2 {
 }
 
 /// The server's latest word on us that a prediction walks on from: the tick it's from, and our
-/// position, motion, attack and stamina then.
-type Base = (u32, Vec2, Motion, AttackState, Stamina);
+/// position, motion, attack, stamina and roll then.
+type Base = (u32, Vec2, Motion, AttackState, Stamina, Rolling);
 
-/// Where we are at tick `at` (fractional, between two ticks' steps), how high, and how much
-/// stamina we have left by then: walked on from `base` tick by tick by `step`, each tick by the
-/// walk ordered for it, our attack and our stamina stepped along with it.
-fn predict(sends: &VecDeque<(u32, Vec2)>, base: Base, at: TickTime, mut step: impl FnMut(Vec2, Motion, (&mut AttackState, &mut Stamina), Vec2, u32) -> (Vec2, Motion)) -> (Vec2, f32, f32) {
-    let (base_tick, mut pos, mut motion, mut attack, mut stamina) = base;
+/// Where we are at tick `at` (fractional, between two ticks' steps), how high, how much stamina
+/// we have left by then and our latest roll: walked on from `base` tick by tick by `step`, each
+/// tick by the walk ordered for it, our attack, our stamina and our roll stepped along with it.
+fn predict(sends: &VecDeque<(u32, Vec2)>, base: Base, at: TickTime, mut step: impl FnMut(Vec2, Motion, (&mut AttackState, &mut Stamina, &mut Rolling), Vec2, u32) -> (Vec2, Motion)) -> (Vec2, f32, f32, Rolling) {
+    let (base_tick, mut pos, mut motion, mut attack, mut stamina, mut rolling) = base;
     let last = (at.floor() as u32).max(base_tick).min(base_tick + PREDICT_MOST_TICKS);
     let mut before = (pos, motion.height);
     for tick in base_tick + 1..=last + 1 {
         before = (pos, motion.height);
-        (pos, motion) = step(pos, motion, (&mut attack, &mut stamina), walk_at(sends, tick), tick);
+        (pos, motion) = step(pos, motion, (&mut attack, &mut stamina, &mut rolling), walk_at(sends, tick), tick);
     }
     let between = at.fract() as f32;
-    (before.0.lerp(pos, between), before.1 + (motion.height - before.1) * between, stamina.left)
+    (before.0.lerp(pos, between), before.1 + (motion.height - before.1) * between, stamina.left, rolling)
 }
 
 /// Our fighter's position: predicted from the server's latest position
@@ -119,19 +124,19 @@ pub(super) fn predict_me(
     time: Res<Time<Real>>,
     clock: AttackClock,
     map: Res<crate::rooms::CurrentMap>,
-    (sends, draws, attacks, jumps, sprints): (Res<crate::SentWalks>, Res<crate::SentDraws>, Res<crate::SentAttacks>, Res<crate::SentJumps>, Res<crate::SentSprints>),
+    (sends, draws, attacks, jumps, sprints, rolls): (Res<crate::SentWalks>, Res<crate::SentDraws>, Res<crate::SentAttacks>, Res<crate::SentJumps>, Res<crate::SentSprints>, Res<crate::SentRolls>),
     mut schedule: ResMut<crate::WalkSchedule>,
     link: Query<&Link, With<Client>>,
-    mut me: Query<(Entity, &mut Pos, (&Motion, Option<&AttackState>, Option<&Stamina>), &ClassId, Option<&Dashing>, Option<&Chilled>, Option<&Hasted>, (Option<&Frenzy>, Option<&Fury>, Option<&PracticeHaste>), Option<&Walking>, Option<&mut PredictedWalk>, Option<&Health>), With<Me>>,
+    mut me: Query<(Entity, &mut Pos, (&Motion, Option<&AttackState>, Option<&Stamina>, Option<&Rolling>), &ClassId, Option<&Dashing>, Option<&Chilled>, Option<&Hasted>, (Option<&Frenzy>, Option<&Fury>, Option<&PracticeHaste>), Option<&Walking>, Option<&mut PredictedWalk>, Option<&Health>), With<Me>>,
 ) {
     let Some(latest) = clock.latest_tick() else { return };
     let rtt = link.single().map_or(0.0, |link| link.stats.rtt.as_secs_f32());
     let guessed_lead = rtt * TICK_HZ as f32 + PREDICT_SLACK_TICKS;
-    let (map, draws, attacks, jumps, sprints) = (map.map(), &*draws, &*attacks, &*jumps, &*sprints);
-    for (entity, mut pos, (motion, attack, stamina), class, dashing, chilled, hasted, (frenzy, fury, practice), walking, predicted, health) in &mut me {
-        let stamina = stamina.copied().unwrap_or_default();
+    let (map, draws, attacks, jumps, sprints, rolls) = (map.map(), &*draws, &*attacks, &*jumps, &*sprints, &*rolls);
+    for (entity, mut pos, (motion, attack, stamina, rolling), class, dashing, chilled, hasted, (frenzy, fury, practice), walking, predicted, health) in &mut me {
+        let (stamina, rolling) = (stamina.copied().unwrap_or_default(), rolling.copied().unwrap_or_default());
         let Some(mut predicted) = predicted else {
-            commands.entity(entity).insert(PredictedWalk { drawn: pos.0, motion_seen: *motion, stamina_seen: stamina, stamina: stamina.left, height: motion.height, server_walk: walking.map_or(Vec2::ZERO, |w| w.0), ..default() });
+            commands.entity(entity).insert(PredictedWalk { drawn: pos.0, motion_seen: *motion, stamina_seen: stamina, rolling_seen: rolling, stamina: stamina.left, height: motion.height, server_walk: walking.map_or(Vec2::ZERO, |w| w.0), ..default() });
             schedule.0 = 0;
             continue;
         };
@@ -140,7 +145,7 @@ pub(super) fn predict_me(
         // from the server. Back, it's predicted again from where the server puts it.
         if health.is_some_and(|health| health.0 == 0) {
             let at = if pos.0 != predicted.drawn { pos.0 } else { predicted.base.map_or(pos.0, |(_, p, ..)| p) };
-            *predicted = PredictedWalk { drawn: at, motion_seen: *motion, stamina_seen: stamina, stamina: stamina.left, height: motion.height, server_walk: predicted.server_walk, lead: predicted.lead, ..default() };
+            *predicted = PredictedWalk { drawn: at, motion_seen: *motion, stamina_seen: stamina, rolling_seen: rolling, stamina: stamina.left, height: motion.height, server_walk: predicted.server_walk, lead: predicted.lead, ..default() };
             if pos.0 != at {
                 pos.0 = at;
             }
@@ -175,7 +180,7 @@ pub(super) fn predict_me(
         schedule.0 = if schedule.0 > next + 4 { next } else { schedule.0.max(next) };
         // The server's step for one tick of ours: walking (never rooted by a windup, as a player's
         // mode; faster in a frenzy, slower while a shot winds up, as the server walks it; sprinting
-        // as Shift was sent, on the stamina it has left by then), jumping
+        // as Shift was sent, on the stamina it has left by then; rolling as Q or E was), jumping
         // as Space was sent (held, it jumps again just as it lands), or a dash running on; then our attack, as the server steps it after the walk
         // (`combat::attack`), by the clicks and the attack button as we sent them, so we know
         // just when a shot starts winding up and goes off. A dash that has gone its length (or
@@ -184,16 +189,16 @@ pub(super) fn predict_me(
         // the server to say so.
         let (chilled, hasted, frenzy, fury) = (chilled.copied().unwrap_or_default(), hasted.copied().unwrap_or_default(), frenzy.copied().unwrap_or_default(), fury.copied());
         let step = |mut dashing: Dashing| {
-            move |from: Vec2, mut motion: Motion, (attack, stamina): (&mut AttackState, &mut Stamina), walk: Vec2, tick: u32| {
+            move |from: Vec2, mut motion: Motion, (attack, stamina, rolling): (&mut AttackState, &mut Stamina, &mut Rolling), walk: Vec2, tick: u32| {
                 if dashing.0.is_some_and(|dash| dash.over()) || chilled.rooted_at(tick) || chilled.lifted_at(tick) {
                     dashing.0 = None;
                 }
-                let input = PlayerInput { walk, aim: Vec2::X, jump_held: jumps.jumping_at(tick), sprint: sprints.held_at(tick), ..default() };
+                let input = PlayerInput { walk, aim: Vec2::X, jump_held: jumps.jumping_at(tick), sprint: sprints.held_at(tick), roll: rolls.pressed_at(tick), ..default() };
                 let input = sim::walked_input(&input, attack);
                 let boost = (1.0 + frenzy.at(tick as TickTime)) * sim::winding_speed(*class, attack);
-                let to = sim::move_player_boosted(map, from, &input, *class, &AttackState::default(), &mut dashing, &mut motion, stamina, &chilled, &hasted, tick, boost);
-                // Knocked up, no attacking, and one winding up is lost.
-                *attack = if chilled.lifted_at(tick) {
+                let to = sim::move_player_boosted(map, from, &input, *class, &AttackState::default(), &mut dashing, &mut motion, (stamina, rolling), &chilled, &hasted, tick, boost);
+                // Knocked up, or rolling, no attacking, and one winding up is lost.
+                *attack = if chilled.lifted_at(tick) || sim::rolls_through(rolling, tick) {
                     sim::interrupt_attack(*attack)
                 } else {
                     let clicked = PlayerInput { aim: Vec2::X, fire: attacks.clicked_at(tick), draw: draws.held_at(tick), ..default() };
@@ -219,14 +224,17 @@ pub(super) fn predict_me(
         // And of our stamina (spent, or filling as we stand).
         let spent = stamina != predicted.stamina_seen;
         predicted.stamina_seen = stamina;
-        let fresh = pos.0 != predicted.drawn || moved || attacked || spent;
+        // And of our roll (started, or cut short).
+        let rolled = rolling != predicted.rolling_seen;
+        predicted.rolling_seen = rolling;
+        let fresh = pos.0 != predicted.drawn || moved || attacked || spent || rolled;
         let newer = predicted.base.is_none_or(|(tick, ..)| tick < latest);
         // What the server's news (or the lead's change) moves the prediction by goes into the
         // error, so what's drawn doesn't jump.
         if fresh || newer {
             let base = match predicted.base {
-                Some((_, p, m, a, s)) if !fresh => (latest, p, m, a, s),
-                _ => (latest, if pos.0 != predicted.drawn { pos.0 } else { predicted.base.map_or(pos.0, |(_, p, ..)| p) }, *motion, attack, stamina),
+                Some((_, p, m, a, s, r)) if !fresh => (latest, p, m, a, s, r),
+                _ => (latest, if pos.0 != predicted.drawn { pos.0 } else { predicted.base.map_or(pos.0, |(_, p, ..)| p) }, *motion, attack, stamina, rolling),
             };
             if let Some(old) = predicted.base {
                 let was = predict(sends, old, at_before, step(was_dashing)).0;
@@ -243,9 +251,10 @@ pub(super) fn predict_me(
             predicted.error += predict(sends, base, at_before, step(dashing)).0 - predict(sends, base, at, step(dashing)).0;
         }
         let Some(base) = predicted.base else { continue };
-        let (prediction, height, left) = predict(sends, base, at, step(dashing));
+        let (prediction, height, left, rolled) = predict(sends, base, at, step(dashing));
         predicted.height = height;
         predicted.stamina = left;
+        predicted.roll = rolled.0.and_then(|roll| roll.progress(at).map(|through| (roll.dir, through)));
         // A jump (a respawn) isn't eased.
         if predicted.error.length() > JUMP {
             predicted.error = Vec2::ZERO;

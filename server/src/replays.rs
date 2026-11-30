@@ -92,11 +92,11 @@ pub(super) fn drive_replays(
         &mut PlayerInput,
         (&mut Pos, &mut arena_shared::protocol::Motion, &mut Health, &mut Chilled, &mut Hasted),
         (&mut AttackState, &mut Cooldowns, &mut Dashing, &mut Walking, &mut LastSwing),
-        (&mut Frenzy, &mut Fury, &mut DashHits, &mut Stamina),
+        (&mut Frenzy, &mut Fury, &mut DashHits, &mut Stamina, &mut Rolling),
         Has<Dead>,
     )>,
 ) {
-    for (bot, mut replay, room, max, mut input, (mut pos, mut motion, mut health, mut chilled, mut hasted), (mut attack, mut cooldowns, mut dashing, mut walking, mut last_swing), (mut frenzy, mut fury, mut dash_hits, mut stamina), dead) in &mut bots {
+    for (bot, mut replay, room, max, mut input, (mut pos, mut motion, mut health, mut chilled, mut hasted), (mut attack, mut cooldowns, mut dashing, mut walking, mut last_swing), (mut frenzy, mut fury, mut dash_hits, mut stamina, mut rolling), dead) in &mut bots {
         if dead || replay.at >= replay.ticks.len() {
             replay.at = 0;
             let start = replay.start;
@@ -117,6 +117,7 @@ pub(super) fn drive_replays(
             // Nor what it had spent: the take began on what it had then, a full bar or not, but
             // every loop of it starts the same.
             stamina.set_if_neq(Stamina::default());
+            rolling.set_if_neq(Rolling::default());
             commands.entity(bot).remove::<Dead>();
         }
         *input = replay.ticks[replay.at];

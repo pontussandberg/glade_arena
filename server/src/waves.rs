@@ -548,10 +548,10 @@ pub(super) fn fall(mut commands: Commands, mut lobby: ResMut<Lobby>, mut fallen:
 pub(super) fn revive(
     mut commands: Commands,
     mut lobby: ResMut<Lobby>,
-    mut downed: Query<(Entity, &ControlledBy, &InRoom, &Pos, &mut Downed, &mut Health, &MaxHealth, (&mut AttackState, &mut Dashing, &mut Chilled, &mut Stamina)), With<Dead>>,
+    mut downed: Query<(Entity, &ControlledBy, &InRoom, &Pos, &mut Downed, &mut Health, &MaxHealth, (&mut AttackState, &mut Dashing, &mut Chilled, &mut Stamina, &mut Rolling)), With<Dead>>,
     rescuers: Query<(&InRoom, &Pos), (With<ControlledBy>, InPlay)>,
 ) {
-    for (player, controlled_by, room, pos, mut down, mut health, max, (mut attack, mut dashing, mut chilled, mut stamina)) in &mut downed {
+    for (player, controlled_by, room, pos, mut down, mut health, max, (mut attack, mut dashing, mut chilled, mut stamina, mut rolling)) in &mut downed {
         let rescued = rescuers.iter().any(|(r, p)| r == room && p.0.distance(pos.0) <= REVIVE_RADIUS);
         let rescue = if rescued { (down.rescue + 1.0 / REVIVE_TICKS as f32).min(1.0) } else { 0.0 };
         down.set_if_neq(Downed { rescue });
@@ -564,6 +564,7 @@ pub(super) fn revive(
         // down, a frenzy) they keep: they never left.
         attack.set_if_neq(AttackState::default());
         dashing.set_if_neq(Dashing::default());
+        rolling.set_if_neq(Rolling::default());
         chilled.set_if_neq(Chilled::default());
         // Rested, for having lain there.
         stamina.set_if_neq(Stamina::default());

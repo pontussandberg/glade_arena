@@ -297,3 +297,34 @@ fn sprinting_covers_more_ground_than_walking_until_the_bar_is_empty() {
     assert!(!stamina(&mut p).sprinting, "sprinting on an empty bar");
     assert!((speed(&mut p) - top).abs() < top * 0.05, "going {} of {top} m/s with the bar empty", speed(&mut p));
 }
+
+/// A roll's key, as the client sends it (to the left of where we aim): the server throws us
+/// about the roll's length that way, not along the aim, for a roll's worth of our stamina.
+#[test]
+fn a_roll_throws_us_its_length_to_the_left_and_spends_stamina() {
+    use arena_shared::config::{ROLL_COST, ROLL_SPEED, ROLL_TICKS, TICK_DT};
+    let mut p = Pair::new(5921);
+    p.until(Duration::from_secs(5), "our player is spawned", |p| client_view(&mut p.client, CLIENT).is_some_and(|v| v.2));
+    let start = p.server_pos();
+    let left = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].into_iter().find(|&way| map().line_walkable(start, start + way * 8.0)).expect("open ground");
+    // Aiming so that way is our left.
+    let aim = Vec2::new(left.y, -left.x);
+    assert!(Vec2::new(-aim.y, aim.x).abs_diff_eq(left, 1e-6));
+    let length = class_id(CLASS).def().move_speed * map().speed_factor_at(start) * ROLL_SPEED * ROLL_TICKS as f32 * TICK_DT;
+    p.input(PlayerInput { aim, roll: left, ..default() });
+    p.until(Duration::from_secs(1), "the roll starts", |p| player::<Rolling>(&mut p.server, CLIENT).is_some_and(|rolling| rolling.0.is_some()));
+    let stamina = player::<Stamina>(&mut p.server, CLIENT).expect("our fighter's stamina");
+    assert!((stamina.left - (1.0 - ROLL_COST)).abs() < 1e-4, "{} of the bar left after a roll", stamina.left);
+    // The roll, and the short slide it leaves us in.
+    p.run(Duration::from_secs(1), SMOOTH);
+    let moved = p.server_pos() - start;
+    println!("rolled {moved} from {start}: {:.2} m to the left, the roll {length:.2} m long", moved.dot(left));
+    assert!(moved.dot(left) >= length - 0.01 && moved.dot(left) < length * 1.25, "rolled {} m to the left, the roll {length} m long", moved.dot(left));
+    assert!(moved.dot(aim).abs() < 0.05, "rolled {} m along the aim", moved.dot(aim));
+    // The one press was the one roll.
+    let rolled = player::<Rolling>(&mut p.server, CLIENT).and_then(|rolling| rolling.0).map(|roll| roll.started_at);
+    p.run(Duration::from_secs(1), SMOOTH);
+    assert_eq!(player::<Rolling>(&mut p.server, CLIENT).and_then(|rolling| rolling.0).map(|roll| roll.started_at), rolled, "rolled again");
+    let shown = client_view(&mut p.client, CLIENT).unwrap().0;
+    assert!(shown.distance(p.server_pos()) < 0.05, "client shows {shown}, server has {}", p.server_pos());
+}

@@ -1,6 +1,6 @@
 //! Game client: connects to the server, joins a room (`rooms.rs`), picks a class, and sends
 //! commands (`PlayerCommand`). Our own fighter's movement is predicted from the walks, jumps,
-//! sprints and attacks we sent (`render::glide`) and corrected smoothly; others are interpolated. Headless
+//! sprints, rolls and attacks we sent (`render::glide`) and corrected smoothly; others are interpolated. Headless
 //! (bots, tests), it's shown as the server last said it was.
 //!
 //! The networking part (`ClientNetPlugin`) has no rendering, so integration tests can run it
@@ -198,6 +198,18 @@ impl SentSprints {
     }
 }
 
+/// Which tick each `PlayerCommand::Roll` we sent was for, and which way, oldest first: what our
+/// own fighter's prediction rolls by (`render::glide`).
+#[derive(Resource, Default)]
+pub struct SentRolls(pub VecDeque<(u32, Vec2)>);
+
+impl SentRolls {
+    /// Which way a roll was pressed for `tick`, as sent (zero: none was).
+    pub fn pressed_at(&self, tick: u32) -> Vec2 {
+        self.0.iter().rev().find(|(t, _)| *t == tick).map_or(Vec2::ZERO, |(_, way)| *way)
+    }
+}
+
 /// Which tick each `PlayerCommand::Attack` we sent was for, oldest first: what our own fighter's
 /// prediction steps its attack by (`render::glide`), a shot winding up slowing its walk.
 #[derive(Resource, Default)]
@@ -257,6 +269,7 @@ impl Plugin for ClientNetPlugin {
         app.init_resource::<SentAttacks>();
         app.init_resource::<SentJumps>();
         app.init_resource::<SentSprints>();
+        app.init_resource::<SentRolls>();
         app.init_resource::<WalkSchedule>();
         app.add_systems(Update, (forget_walk_on_attack, send_commands).chain().in_set(SendCommands));
         app.add_systems(Update, fake_latency.run_if(resource_changed::<FakeLatency>));
@@ -378,7 +391,7 @@ fn send_commands(
     mut client: Query<&mut MessageSender<PlayerCommand>, (With<Client>, With<Connected>)>,
     mut sent: Local<Sent>,
     #[cfg(feature = "render")] mode: Option<Res<crate::camera::CameraMode>>,
-    (mut sent_walks, mut sent_draws, mut sent_attacks, mut sent_jumps, mut sent_sprints): (ResMut<SentWalks>, ResMut<SentDraws>, ResMut<SentAttacks>, ResMut<SentJumps>, ResMut<SentSprints>),
+    (mut sent_walks, mut sent_draws, mut sent_attacks, mut sent_jumps, mut sent_sprints, mut sent_rolls): (ResMut<SentWalks>, ResMut<SentDraws>, ResMut<SentAttacks>, ResMut<SentJumps>, ResMut<SentSprints>, ResMut<SentRolls>),
     (schedule, screen): (Res<WalkSchedule>, Res<State<rooms::Screen>>),
 ) {
     // Out in the room's lobby with our fighter left standing in the match: it takes no orders
@@ -391,6 +404,7 @@ fn send_commands(
         sent_attacks.0.clear();
         sent_jumps.0.clear();
         sent_sprints.0.clear();
+        sent_rolls.0.clear();
         return;
     }
     let (Ok(mut sender), Ok((fighter, attack))) = (client.single_mut(), me.single()) else {
@@ -400,6 +414,7 @@ fn send_commands(
         sent_attacks.0.clear();
         sent_jumps.0.clear();
         sent_sprints.0.clear();
+        sent_rolls.0.clear();
         // Nothing carries over to our next fighter: not a destination, not a click.
         desired.0 = PlayerInput { aim: desired.0.aim, ..default() };
         stop.0 = false;
@@ -419,6 +434,7 @@ fn send_commands(
         sent_attacks.0.clear();
         sent_jumps.0.clear();
         sent_sprints.0.clear();
+        sent_rolls.0.clear();
     }
     let mut send = |command| sender.send::<Reliable>(command);
     let input = desired.0;
@@ -497,6 +513,15 @@ fn send_commands(
         while sent_sprints.0.len() > SENT_WALKS_KEPT {
             sent_sprints.0.pop_front();
         }
+    }
+    // A roll's key, for the tick a walk would be (`PlayerCommand::Roll`): the press is sent once.
+    if input.roll != Vec2::ZERO {
+        send(PlayerCommand::Roll(input.roll, schedule.0));
+        sent_rolls.0.push_back((schedule.0, input.roll));
+        while sent_rolls.0.len() > SENT_WALKS_KEPT {
+            sent_rolls.0.pop_front();
+        }
+        desired.0.roll = Vec2::ZERO;
     }
     // The attack button, for the tick a walk would be (`PlayerCommand::Draw`).
     if input.draw != sent.draw {

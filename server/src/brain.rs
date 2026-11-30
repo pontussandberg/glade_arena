@@ -768,7 +768,7 @@ mod tests {
             let mut motion = Motion { height: map.height_at(pos), ..default() };
             for tick in 1..=windup {
                 let input = PlayerInput { walk: if tick > wait { way } else { Vec2::ZERO }, ..default() };
-                let next = arena_shared::sim::move_player(map, pos, &input, hero, &default(), &mut default(), &mut motion, &mut default(), &default(), &default(), tick);
+                let next = arena_shared::sim::move_player(map, pos, &input, hero, &default(), &mut default(), &mut motion, (&mut default(), &mut default()), &default(), &default(), tick);
                 assert!(tick <= wait || next != pos, "no open ground to walk {way} over");
                 pos = next;
             }

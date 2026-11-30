@@ -20,7 +20,7 @@ use crate::arena::{to_gameplay, to_world};
 pub(super) struct DestinationMarker;
 
 /// Mouse and keys -> `DesiredInput`: you aim where the camera looks, WASD walks relative to it
-/// (sprinting while Shift is held), and holding the left button attacks again each time the last attack is done (the server drops
+/// (sprinting while Shift is held; Q and E roll to its left and right), and holding the left button attacks again each time the last attack is done (the server drops
 /// a click before then, so it's asked each tick until it takes). A click that only captures the
 /// cursor doesn't attack. An ability's key (1, 2, 3, 4) casts it right away. Clicking its icon
 /// aims it first, called by the next left click and dropped by a right click (see `casting.rs`),
@@ -143,7 +143,16 @@ pub(super) fn read_local_input(
     let jump = keys.pressed(KeyCode::Space) || keys.just_pressed(KeyCode::Space);
     // Shift sprints while it's held: sent as that changes, as Space is.
     let sprint = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    desired.0 = PlayerInput { move_to, walk, aim, climb, aside, fire, draw, jump, sprint, casts: casts.casts, ..default() };
+    // Q and E roll to the camera's left and right: the press is kept until it's been sent, as a
+    // click is.
+    let roll = if keys.just_pressed(KeyCode::KeyQ) {
+        -right
+    } else if keys.just_pressed(KeyCode::KeyE) {
+        right
+    } else {
+        desired.0.roll
+    };
+    desired.0 = PlayerInput { move_to, walk, aim, climb, aside, fire, draw, jump, sprint, roll, casts: casts.casts, ..default() };
 }
 
 /// The window losing focus lets every mouse button go. Let go over another window, a button's
