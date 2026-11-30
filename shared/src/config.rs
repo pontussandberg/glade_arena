@@ -14,7 +14,7 @@ pub const SERVER_PORT: u16 = 5888;
 pub const GAME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Includes the class file's hash: clients built with different class numbers can't connect.
-pub const PROTOCOL_ID: u64 = 0xA4E7_000D ^ crate::classes::classes_hash();
+pub const PROTOCOL_ID: u64 = 0xA4E7_000E ^ crate::classes::classes_hash();
 /// Netcode key shared by server and client. Fine for local dev; real auth will have the
 /// account service mint connect tokens instead (see README).
 pub const DEV_PRIVATE_KEY: [u8; 32] = [0; 32];

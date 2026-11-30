@@ -356,7 +356,7 @@ pub(super) struct Reacting<'w, 's> {
     pending: ResMut<'w, Pending>,
     zones: ResMut<'w, Zones>,
     targets: Targets<'w, 's>,
-    holders: Query<'w, 's, (Entity, &'static PlayerId, &'static Satchel, &'static mut ItemState, &'static mut Frenzy)>,
+    holders: Query<'w, 's, (Entity, &'static PlayerId, &'static Satchel, &'static mut ItemState)>,
     mobs: Query<'w, 's, (&'static Mob, Option<&'static Elite>, &'static ClassId, Option<&'static Might>)>,
     doomed: Query<'w, 's, &'static mut Doomed>,
     fighters: Query<'w, 's, (Entity, &'static PlayerId)>,
@@ -403,7 +403,7 @@ fn ability_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (E
     if !ability || !satchel.items().any(|(item, _)| item.trigger() == items::Trigger::OnCast) {
         return;
     }
-    let Ok((.., mut state, _)) = r.holders.get_mut(holder) else { return };
+    let Ok((.., mut state)) = r.holders.get_mut(holder) else { return };
     if !ready(&mut state.ability_at, now, items::ABILITY_ITEMS_AGAIN) {
         return;
     }
@@ -426,7 +426,7 @@ fn ability_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (E
             }
             Item::MirrorShard => {
                 let (lasts, damage, radius, recharge) = items::mirror_shard(level);
-                let Ok((.., mut state, _)) = r.holders.get_mut(holder) else { continue };
+                let Ok((.., mut state)) = r.holders.get_mut(holder) else { continue };
                 if !ready(&mut state.mirror_at, now, recharge) {
                     continue;
                 }
@@ -500,7 +500,7 @@ fn attacker_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (
     // The auto-attack hits landed, for the items that go off every so many.
     let counted = attack && satchel.items().any(|(item, _)| matches!(item, Item::RimeSigil | Item::ThunderCrown));
     let hits = match r.holders.get_mut(holder) {
-        Ok((.., mut state, _)) if counted => {
+        Ok((.., mut state)) if counted => {
             state.hits += 1;
             state.hits
         }
@@ -511,17 +511,6 @@ fn attacker_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (
             Item::EmberHeart if hit.killed => {
                 let (damage, radius) = items::ember_heart(level);
                 blast(&mut r.commands, &mut r.log, now, &mut r.targets, by(item), hit.at, radius, damage, Chill::default(), FxColor::Fire);
-            }
-            Item::BerserkerTotem if hit.killed => {
-                let (each, most, fade) = items::berserker_totem(level);
-                // A kill frenzy still running is left be: replacing it with the totem's fading one
-                // would lose what the kills built (`Frenzy::after_kill` builds on steady ones only).
-                if let Ok((.., mut frenzy)) = r.holders.get_mut(holder)
-                    && !frenzy.building(now as TickTime)
-                {
-                    let strength = (frenzy.at(now as TickTime) + each).min(most);
-                    *frenzy = Frenzy { from: now, until: now + fade, strength, steady: false };
-                }
             }
             // An auto-attack's shot bounces on, and so does a bounce (one of the item's own hits,
             // which sets off nothing else).
@@ -616,7 +605,7 @@ fn victim_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (En
         match item {
             Item::BrambleMantle if !hit.killed => {
                 let (damage, radius, recharge) = items::bramble_mantle(level);
-                let Ok((.., mut state, _)) = r.holders.get_mut(holder) else { continue };
+                let Ok((.., mut state)) = r.holders.get_mut(holder) else { continue };
                 if ready(&mut state.lash_at, now, recharge) {
                     blast(&mut r.commands, &mut r.log, now, &mut r.targets, by(item), hit.at, radius, damage, Chill::default(), FxColor::Thorn);
                 }

@@ -404,8 +404,8 @@ impl Hasted {
 /// A rush of speed: walking and attacking `strength` faster (0.1 = 10%) from `from` to `until`
 /// (ticks). From killing zombies it's `steady`, whole till it's up and then gone: each kill
 /// while it lasts adds to it and starts its time again, so only killing without a pause builds
-/// it (`Frenzy::after_kill`), and a pause loses it all. One that isn't steady (an item's, a
-/// fury stone's) fades linearly to nothing instead. Server-authoritative and replicated: an
+/// it (`Frenzy::after_kill`), and a pause loses it all. One that isn't steady (a fury
+/// stone's) fades linearly to nothing instead. Server-authoritative and replicated: an
 /// attack's speed is fixed as it starts (`Swing::haste`), and the action bar shows it.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
 pub struct Frenzy {
@@ -1181,7 +1181,7 @@ mod tests {
         // However long the kills keep coming, no more than the most.
         let long = (0..500).fold(Frenzy::default(), |frenzy, kill| frenzy.after_kill(100 + kill));
         assert_eq!(long.strength, FRENZY_MOST);
-        // An item's or a stone's isn't built on, and fades as it did.
+        // A stone's isn't built on, and fades as it did.
         let stone = Frenzy { from: 100, until: 200, strength: 0.4, steady: false };
         assert!((stone.at(150.0) - 0.2).abs() < 1e-6);
         assert_eq!(stone.after_kill(150).strength, FRENZY_BASE);

@@ -48,8 +48,8 @@ and flies the moment you let go. After it has gone
 off, the rest is backswing: move whenever you like while the timer runs on (the animation plays
 out over the walk; only a dash cuts it short). Nothing on screen shows when the
 attack has gone off but your fighter itself, so learning each class's release point is the skill
-check (attack, then step, then attack again). Attack speed (Deadeye, the frenzy of zombie kills
-and the Berserker Totem's, a fury stone's, the practice shop's)
+check (attack, then step, then attack again). Attack speed (Deadeye, the frenzy of zombie kills,
+a fury stone's, the practice shop's)
 shortens the timer and the windup alike, and plays the animation faster. Everyone sees the windup in
 the fighter's body, so attacks can be read and dodged. Starting an attack or a dash drops a walk
 toward a point (a bot's order); your own WASD walking carries on through both. A dash may be used mid-windup: it moves you,
@@ -139,7 +139,6 @@ procedural shapes (`shapes.rs`).
 | Thunder Crown | Every few hits call down lightning |
 | Void Orb | Your ability's damage opens a vortex where it hit that drags enemies in |
 | Mirror Shard | Your ability's damage leaves a decoy monsters go for; it shatters |
-| Berserker Totem | Kills stack a frenzy (walk and attack faster) |
 | Ricochet Charm | Shots that hit bounce on (ranged classes) |
 | Hydra Spear | Each auto-attack throws a barrage of 2-4 javelins (Jav only) |
 | Impaler | Javelins fly on through 3/10/every monster by level, sticking in the next (Jav only) |
@@ -147,7 +146,7 @@ procedural shapes (`shapes.rs`).
 | Heart of Winter | Frost Nova's damage leaves a blizzard (Frost Mage only) |
 
 They combine: an Impaler's javelin skewers a whole line and sets off Storm Coil arcs, Ember Heart's bursts kill into
-more bursts and feed a Berserker Totem, a Void Orb gathers a pack for Thunder Crown and the kegs.
+more bursts, a Void Orb gathers a pack for Thunder Crown and the kegs.
 
 **Monsters** are classes too (`shared/assets/classes/`, with a `mob` section: how it gets about,
 its tricks, its bounty and when it first comes), wearing the players' and the zombie's figures
