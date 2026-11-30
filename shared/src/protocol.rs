@@ -416,8 +416,8 @@ pub struct Frenzy {
 }
 
 /// A fury stone's rush (`PickupKind::Fury`): attacking `FURY_HASTE` faster, fading to nothing
-/// over `FURY_TICKS`, as a `Frenzy` does; but walking no faster. Server-authoritative and
-/// replicated.
+/// over `FURY_TICKS`, as a `Frenzy` that isn't steady does; but walking no faster.
+/// Server-authoritative and replicated.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
 pub struct Fury(pub Frenzy);
 
