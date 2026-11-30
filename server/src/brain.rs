@@ -59,6 +59,42 @@ pub(crate) struct Mob {
     /// How it gets at its prey: the route, or, with none on foot, the closest spot it can reach on
     /// foot and a climb from there (`Pursuit`).
     pursuit: Pursuit,
+    /// Where it last stood, and since when it hasn't moved from there (`STUCK_TICKS`).
+    still: (Vec2, u32),
+}
+
+/// How long a monster in a run may stand without moving at all, out of reach of its prey, before
+/// it's taken for stuck: moved to the lair nearest its prey to come in again, and written up
+/// (`report_stuck`). A wave only ends when every monster is dead, and one stuck where the party
+/// can't get at it would hold it open for good. How little counts as not having moved.
+const STUCK_TICKS: u32 = 20 * TICK_HZ as u32;
+const STUCK_MOVED: f32 = 0.05;
+
+/// Where stuck monsters are written up, a line each, to be looked into: this is a failsafe for
+/// something gone wrong in how they find their way, and each one is a case of it.
+const STUCK_REPORTS: &str = "reports/stuck-monsters.csv";
+
+/// A monster was found stuck: in the log, and a line in the reports file (written off the
+/// simulation's thread).
+fn report_stuck(map: arena_shared::map::MapId, class: ClassId, at: Vec2, prey: Vec2) {
+    let name = &class.def().name;
+    warn!(?map, class = name, at = %at, prey = %prey, "a monster stood stuck: moved to a lair");
+    let line = format!("{},{map:?},{name},{:.2},{:.2},{:.2},{:.2}\n", crate::highscores::today(), at.x, at.y, prey.x, prey.y);
+    std::thread::spawn(move || {
+        use std::io::Write as _;
+        let path = std::path::Path::new(STUCK_REPORTS);
+        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| {
+            let fresh = !path.exists();
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+            if fresh {
+                file.write_all(b"date,map,monster,x,y,prey_x,prey_y\n")?;
+            }
+            file.write_all(line.as_bytes())
+        });
+        if let Err(why) = written {
+            warn!(%why, "the stuck monster couldn't be written up");
+        }
+    });
 }
 
 impl Mob {
@@ -67,7 +103,7 @@ impl Mob {
         let tricks = def.map_or(&[][..], |m| &m.tricks[..]);
         // Each trick's first go comes a while in, not all at once.
         let ready_at = tricks.iter().map(|trick| now + trick_every(trick).map_or(0, |every| fastrand::u32(every / 3..=every))).collect();
-        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default() }
+        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default(), still: (Vec2::ZERO, now) }
     }
 }
 
@@ -203,6 +239,21 @@ pub(super) fn think(
             Some(shot) => shot.edge_reach() * 0.85,
             None => def.attack.hit_span(false).map_or(1.0, |(_, far)| far) * 0.8,
         };
+        // Stuck (`STUCK_TICKS`): to the lair nearest its prey, to come at it afresh from there.
+        if pos.0.distance(mob.still.0) > STUCK_MOVED {
+            mob.still = (pos.0, now);
+        } else if dist > reach
+            && now.saturating_sub(mob.still.1) >= STUCK_TICKS
+            && lobby.run_on(room.key)
+            && let Some(lair) = map.lairs.iter().copied().min_by(|a, b| a.distance_squared(target).total_cmp(&b.distance_squared(target)))
+        {
+            report_stuck(lobby.map_id(room), *class, pos.0, target);
+            mob.still = (lair, now);
+            mob.pursuit = Pursuit::default();
+            input.move_to = None;
+            deeds.0.push(Deed::ClimbStep { entity, to: lair });
+            continue;
+        }
         // Its way to the prey: the route when there is one; else to the closest spot it can reach on
         // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
         let field = fields.0.get(&room.key).map(|(.., field)| field);
