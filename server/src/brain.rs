@@ -261,6 +261,15 @@ pub(crate) struct Deeds(Vec<Deed>);
 
 type Prey<'w, 's> = Query<'w, 's, (&'static Pos, &'static InRoom, &'static Team, &'static Motion), (With<PlayerId>, Without<Zombie>, Without<Untouchable>, Without<Sheltered>, Without<crate::dummies::Dummy>, InPlay)>;
 
+/// How near its prey (center to center) a monster of `def` starts its attack from: a little
+/// inside what the attack reaches, so it lands on prey that stands still.
+fn strike_reach(def: &arena_shared::classes::ClassDef) -> f32 {
+    match def.attack.kind.shot() {
+        Some(shot) => shot.edge_reach() * 0.85,
+        None => def.attack.hit_span(false).map_or(1.0, |(_, far)| far) * 0.8,
+    }
+}
+
 /// Each monster's think: whom it goes for, where it walks, whether it attacks, and its tricks.
 #[allow(clippy::type_complexity)]
 pub(super) fn think(
@@ -331,10 +340,7 @@ pub(super) fn think(
         // that is (a shot flies up to it or down): one up on a roof isn't struck from under it.
         let level = def.attack.kind.shot().is_some() || arena_shared::sim::swing_reaches(motion.height, target_feet, 1.0);
         // Where it can hit from: a little inside its reach, so it lands on prey that stands still.
-        let reach = match def.attack.kind.shot() {
-            Some(shot) => shot.edge_reach() * 0.85,
-            None => def.attack.hit_span(false).map_or(1.0, |(_, far)| far) * 0.8,
-        };
+        let reach = strike_reach(def);
         // Its way to the prey: the route when there is one; else to the closest spot it can reach on
         // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
         let field = fields.0.get(&room.key).map(|(.., field)| field);
@@ -739,6 +745,42 @@ mod tests {
     use super::*;
 
     use arena_shared::map::MapId;
+
+    /// A zombie's swipe, begun with a hero standing as far off as it starts one from
+    /// (`strike_reach`), lands on a hero who only turns to walk straight back once they've seen
+    /// it coming (`REACTION_TICKS` in), and misses one who steps aside from its start. The
+    /// zombie stands through its windup and its swipe goes the way it started (`combat::attack`);
+    /// the hero's steps are the sim's, each tick's walk taken before the swipe is judged.
+    #[test]
+    fn a_zombies_swipe_lands_on_a_hero_who_turns_to_walk_back_and_misses_a_sidestep() {
+        /// How long a player takes to see a swipe start and get a key down.
+        const REACTION_TICKS: u32 = TICK_HZ as u32 / 4;
+        let map = MapId::Wilds.map();
+        let zombie = ClassId::by_key("zombie").unwrap();
+        let (at, away) = (map.shop.unwrap() + Vec2::new(0.0, -4.0), Vec2::NEG_Y);
+        let reach = strike_reach(zombie.def());
+        let windup = zombie.def().attack.windup_ticks(1.0);
+        assert!(REACTION_TICKS < windup, "a swipe quicker than it can be seen coming");
+        // Whether the swipe lands on `hero`, standing at its reach until `wait` ticks into the
+        // windup and walking `way` from then.
+        let lands = |hero: ClassId, wait: u32, way: Vec2| {
+            let mut pos = at + away * reach;
+            let mut motion = Motion { height: map.height_at(pos), ..default() };
+            for tick in 1..=windup {
+                let input = PlayerInput { walk: if tick > wait { way } else { Vec2::ZERO }, ..default() };
+                let next = arena_shared::sim::move_player(map, pos, &input, hero, &default(), &mut default(), &mut motion, &default(), &default(), tick);
+                assert!(tick <= wait || next != pos, "no open ground to walk {way} over");
+                pos = next;
+            }
+            arena_shared::sim::melee_hits(map, (at, map.height_at(at)), away, (false, 0.0), zombie, (pos, motion.height, hero.def().hit_size(false)))
+        };
+        for hero in ClassId::playable() {
+            let name = &hero.def().id;
+            assert!(lands(hero, windup, away), "{name}: standing in its reach, the swipe missed");
+            assert!(lands(hero, REACTION_TICKS, away), "{name}: walked straight back out of a swipe they'd seen start");
+            assert!(!lands(hero, 0, away.perp()), "{name}: a step aside from its start was still hit");
+        }
+    }
 
     /// A volley never lands two shells on one spot, against a wall or out in the open.
     #[test]
