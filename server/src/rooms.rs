@@ -349,6 +349,10 @@ struct Room {
     /// world to be counted against `MAX_ROOM_MONSTERS` till the next frame. By the frame, not the
     /// tick: requests are handled every frame, several to a tick.
     placing: (Duration, usize),
+    /// When its map last changed (`switch_map`), by the frame as `placing` is: the fighters in
+    /// it are put on the new map once that frame's requests are handled (`place_players`), and
+    /// stand where they stood on the old one till then.
+    moved_at: Option<Duration>,
     /// Kills that win its match; `None`: it never ends (practice, quick join).
     goal: Option<u32>,
     /// Each team's kills (`TEAMS` order), in teams.
@@ -762,6 +766,8 @@ struct Ctx<'w, 's> {
     time: Res<'w, Time<Real>>,
     timeline: Res<'w, LocalTimeline>,
     players: Query<'w, 's, (Entity, &'static ControlledBy, &'static Pos, &'static ClassId, Has<crate::Dead>), With<PlayerId>>,
+    /// Fighters not yet put on their map.
+    unplaced: Query<'w, 's, (), With<NeedsSpawnPoint>>,
     projectiles: Query<'w, 's, (Entity, &'static InRoom), With<Projectile>>,
     /// Everything in a room: its fighters, monsters, decoys, shots, effects, pickups, gates.
     in_rooms: Query<'w, 's, (Entity, &'static InRoom)>,
@@ -1429,6 +1435,7 @@ fn create(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, leade
         things,
         dummies: Vec::new(),
         placing: (Duration::ZERO, 0),
+        moved_at: None,
         goal: None,
         team_kills: [0; 2],
         winner: None,
@@ -1458,6 +1465,7 @@ fn switch_map(lobby: &mut Lobby, ctx: &mut Ctx, key: RoomKey, map: MapId) {
     let Some(room) = lobby.rooms.get_mut(&key) else { return };
     info!(room = key.0, from = ?room.map, to = ?map, "map changed");
     room.map = map;
+    room.moved_at = Some(ctx.time.elapsed());
     room.changed = true;
     lobby.list_changed = true;
     room.clear_things(&mut ctx.commands);
@@ -1488,7 +1496,8 @@ fn mode_team(mode: Mode, n: usize) -> u8 {
 }
 
 /// Whether `link` may trade now: in a run, in the arena, their fighter on its feet by the
-/// shopkeeper. What it fights as.
+/// shopkeeper, and put on the map it's on (not where it stood on the last one, which may happen
+/// to be by this one's). What it fights as.
 fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result<ClassId, &'static str> {
     let room = &lobby.rooms[&key];
     if !room.practice && !(room.started && if room.mode.pve() { room.live_run().is_some() } else { room.hunting() }) {
@@ -1497,6 +1506,11 @@ fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
     // Not from the lobby, with their fighter left standing by the merchant.
     let (pos, class) = ctx.fighter_of(lobby.fighter(link)).filter(|_| lobby.playing(link)).ok_or("You're not in the arena")?;
+    // The map changed in this very frame: the world doesn't show its fighters waiting to be
+    // placed yet (that's a command, done after the requests).
+    if room.moved_at == Some(ctx.time.elapsed()) || lobby.fighter(link).is_some_and(|fighter| ctx.unplaced.contains(fighter)) {
+        return Err("You've only just got here");
+    }
     if ctx.fallen(lobby.fighter(link)) {
         return Err("You can't trade while you're out of the fight");
     }

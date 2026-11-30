@@ -1198,3 +1198,38 @@ fn a_lobbys_lost_run_ends_back_in_the_lobby() {
     assert_eq!(run.wave, 1);
     assert!(matches!(run.phase, Phase::Shop { .. }), "it opens with the shop: {:?}", run.phase);
 }
+
+/// A map changed with a fighter in (practice): until it's placed on the new one it stands where
+/// it stood on the old, and that being by the new map's merchant gets it no trade. A trade asked
+/// for along with the change is turned down.
+#[test]
+fn no_trading_from_where_we_stood_on_the_last_map() {
+    let mut p = Party::new(5914, "javelinist", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && p.satchel().is_some());
+    // Where the hold's merchant will be, while still on the crossing.
+    let hold = MapId::Hold.map();
+    let spot = hold.shop.expect("the hold has a merchant") + hold.shop_faces * 1.5;
+    for _ in 0..5 {
+        place(&mut p.server, 1, spot);
+        p.update();
+    }
+    p.ask(RoomRequest::SetMap(MapId::Hold));
+    p.ask(RoomRequest::Buy(Item::EchoStone));
+    p.until(Duration::from_secs(5), "on the hold, the trade answered", |p| {
+        if p.room().is_some_and(|r| r.map == MapId::Crossing) {
+            place(&mut p.server, 1, spot);
+        }
+        p.room().is_some_and(|r| r.map == MapId::Hold) && (notice(p).is_some() || p.satchel().is_some_and(|s| s.level(Item::EchoStone) > 0))
+    });
+    let end = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < end {
+        p.update();
+    }
+    assert_eq!(p.satchel().unwrap().level(Item::EchoStone), 0, "traded from where we stood on the last map");
+    assert_eq!(notice(&p).as_deref(), Some("You've only just got here"));
+    // Placed, and walked up to the merchant: trading as ever.
+    p.to_the_shop();
+    p.ask(RoomRequest::Buy(Item::EchoStone));
+    p.until(Duration::from_secs(3), "given the echo stone", |p| p.satchel().is_some_and(|s| s.level(Item::EchoStone) == 1));
+}
