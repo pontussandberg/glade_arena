@@ -466,3 +466,54 @@ fn one_too_many_from_an_address_is_told_why() {
     g.ask(0, RoomRequest::PlaySolo);
     g.until(Duration::from_secs(10), "A in a run", |g| g.room(0).is_some());
 }
+
+/// A place held for a dropped player lasts no longer than the match: once the lost run has the
+/// room back in its lobby the place is given up, and whoever's left starts again without them.
+#[test]
+fn a_held_place_is_given_up_back_in_the_lobby() {
+    let mut g = guests(5913, &["revenant", "javelinist"], |_| {});
+    g.ask(0, RoomRequest::Create { name: "Waves".into(), mode: Mode::Waves, map: MapId::Hold, password: None });
+    g.until(Duration::from_secs(5), "A in its lobby, listed", |g| g.room(0).is_some() && g.rooms_listed(1).len() == 1);
+    let key = g.rooms_listed(1)[0].key;
+    g.ask(1, RoomRequest::Join(key, None));
+    g.until(Duration::from_secs(5), "B in the lobby", |g| g.room(0).is_some_and(|r| r.members.len() == 2));
+    g.ask(1, RoomRequest::Ready(true));
+    g.until(Duration::from_secs(5), "B ready", |g| g.room(0).is_some_and(|r| r.all_ready()));
+    g.ask(0, RoomRequest::Start);
+    g.until(Duration::from_secs(10), "both fighting", |g| player::<Health>(&mut g.server, A).is_some() && player::<Health>(&mut g.server, B).is_some());
+
+    // B's connection goes quiet, for good: the server finds it gone and holds B's place.
+    let _gone = g.clients.pop();
+    g.until(Duration::from_secs(15), "A sees B out of the arena, still a member", |g| {
+        g.room(0).is_some_and(|r| r.members.len() == 2 && r.members.iter().filter(|m| m.in_arena).count() == 1)
+    });
+
+    // The wave comes for A alone, and both fighters fall to the first monsters out: the run is lost.
+    g.ask(0, RoomRequest::Ready(true));
+    let mut met = false;
+    g.until(Duration::from_secs(90), "the run lost", |g| {
+        let world = g.server.world_mut();
+        let monster = world.query::<(&Team, &Pos)>().iter(world).find(|(team, _)| team.0 == ZOMBIES).map(|(_, pos)| pos.0);
+        for (id, mut health, mut pos) in world.query::<(&PlayerId, &mut Health, &mut Pos)>().iter_mut(world) {
+            if id.0 != peer(A) && id.0 != peer(B) {
+                continue;
+            }
+            if health.0 > 1 {
+                health.0 = 1;
+            }
+            if let Some(monster) = monster.filter(|_| !met) {
+                pos.0 = monster;
+            }
+        }
+        met |= monster.is_some();
+        g.room(0).and_then(|r| r.run).is_some_and(|run| matches!(run.phase, Phase::Over { .. }))
+    });
+    assert_eq!(g.room(0).unwrap().members.len(), 2, "B's place wasn't held through the match");
+
+    // Back in the lobby: B's place is gone with the match, and A starts again alone.
+    g.until(Duration::from_secs(15), "back in the lobby", |g| g.room(0).is_some_and(|r| !r.started));
+    assert_eq!(g.room(0).unwrap().members.len(), 1, "a place is still held in the lobby");
+    g.ask(0, RoomRequest::Start);
+    g.until(Duration::from_secs(10), "A in a new run", |g| g.room(0).is_some_and(|r| r.started && r.run.is_some()));
+    assert!(g.clients[0].world().resource::<Notice>().0.is_none(), "the start was turned down: {:?}", g.clients[0].world().resource::<Notice>().0);
+}

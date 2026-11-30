@@ -83,7 +83,8 @@ impl Plugin for RoomsPlugin {
         app.add_systems(
             Update,
             // A class picked with a request (practice, the way in) is known when it's handled.
-            (turn_away, greet, handle_class_choices, handle_requests, take_out_idle, give_up_held_places, send_updates, end_lingering, drop_the_silent).chain().in_set(RoomSystems),
+            // Held places are given up before anything is asked of their rooms.
+            (turn_away, give_up_held_places, greet, handle_class_choices, handle_requests, take_out_idle, send_updates, end_lingering, drop_the_silent).chain().in_set(RoomSystems),
         );
         app.add_observer(keep_to_a_few_an_address);
         app.add_systems(FixedUpdate, note_activity);
@@ -94,10 +95,13 @@ impl Plugin for RoomsPlugin {
 const HELD_FOR: Duration = Duration::from_secs(45);
 
 /// A place held for a dropped player (`forget_disconnected`) is given up once their time is up:
-/// they've left the room, as one who disconnected outside a match does at once.
+/// they've left the room, as one who disconnected outside a match does at once. So is one whose
+/// room is back in its lobby (`Lobby::back_to_the_lobby`), whatever time it had left: a place is
+/// held in a match, and a lobby readies up and starts without waiting for one who's gone.
 fn give_up_held_places(mut lobby: ResMut<Lobby>, mut ctx: Ctx) {
     let now = ctx.time.elapsed();
-    let up: Vec<Entity> = lobby.guests.iter().filter(|(_, guest)| guest.away_until.is_some_and(|until| now >= until)).map(|(place, _)| *place).collect();
+    let in_a_match = |guest: &Guest| guest.room.and_then(|key| lobby.rooms.get(&key)).is_some_and(|room| room.started);
+    let up: Vec<Entity> = lobby.guests.iter().filter(|(_, guest)| guest.away_until.is_some_and(|until| now >= until || !in_a_match(guest))).map(|(place, _)| *place).collect();
     for place in up {
         leave(&mut lobby, &mut ctx, place);
         if let Some(guest) = lobby.guests.remove(&place) {
@@ -284,8 +288,9 @@ struct Guest {
     /// the same run would see the world as it was before the first.
     fighter: Option<Entity>,
     /// Their connection dropped with a match on, and their place in it is kept till then
-    /// (`HELD_FOR`): they're back in it, their fighter theirs again as it stands, if they
-    /// connect again by then. Whether they were in the arena playing when it dropped.
+    /// (`HELD_FOR`), or till the match is over and the room back in its lobby: they're back in it,
+    /// their fighter theirs again as it stands, if they connect again by then. Whether they were
+    /// in the arena playing when it dropped.
     away_until: Option<Duration>,
     was_playing: bool,
     /// The key they were welcomed with, known only to them: a client claims its own id, and
@@ -640,8 +645,7 @@ impl Lobby {
         for member in &room.members {
             if let Some(guest) = self.guests.get_mut(member) {
                 guest.playing = false;
-                // One whose place is held comes back to the lobby too, not into a match.
-                guest.was_playing = false;
+                // (One whose place was held has it given up now: `give_up_held_places`.)
                 guest.ready = false;
                 guest.fighter = None;
             }
@@ -1828,8 +1832,8 @@ fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>,
     let link = trigger.entity;
     // In a match with others, their place is held a while (`HELD_FOR`) under a stand-in for the
     // link that's gone: still a member, their fighter left standing where it was, taking no
-    // orders, struck and killed like any other (`Unmanned`), till they're back or the time is up
-    // (`give_up_held_places`). A run of one's own, or practice, ends with the connection.
+    // orders, struck and killed like any other (`Unmanned`), till they're back, the time is up or
+    // the room is back in its lobby (`give_up_held_places`). A run of one's own, or practice, ends with the connection.
     let held = lobby.guests.get(&link).and_then(|guest| guest.room).filter(|key| lobby.rooms.get(key).is_some_and(|room| room.started && !room.solo && !room.practice && room.members.len() > 1));
     if let Some(key) = held {
         let place = ctx.commands.spawn(Name::from("A dropped player's place")).id();
