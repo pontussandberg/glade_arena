@@ -109,6 +109,13 @@ pub fn winding_speed(class: ClassId, attack: &AttackState) -> f32 {
     if shoots(class) && attack.winding_up().is_some() { crate::config::DRAW_SPEED } else { 1.0 }
 }
 
+/// What a player's fighter is walked on this tick (`move_player_boosted`), its attack as `attack`
+/// has it: what its player holds, but no sprinting while an attack winds up. It walks through
+/// the swing, and sprints on after it if Shift is still held.
+pub fn walked_input(input: &PlayerInput, attack: &AttackState) -> PlayerInput {
+    PlayerInput { sprint: input.sprint && attack.winding_up().is_none(), ..*input }
+}
+
 /// Knocked up, an attack still winding up is lost: it never goes off, and the next may start at
 /// once. One that has gone off is left be (its timer runs on). Nothing else interrupts one.
 pub fn interrupt_attack(mut state: AttackState) -> AttackState {

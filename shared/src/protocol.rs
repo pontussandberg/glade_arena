@@ -758,6 +758,46 @@ impl Motion {
     }
 }
 
+/// What a fighter's movement runs on: one bar, spent by sprinting (`PlayerInput::sprint`), and
+/// filling again once it has spent none for a while (`STAMINA_REST_TICKS`). Stepped with its
+/// movement (`sim::move_player`), each tick. Server-authoritative, replicated; our own is
+/// predicted along with our position (`render::glide`). Attacks and abilities don't touch it.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Stamina {
+    /// How much is left: from none (0) to a full bar (1).
+    pub left: f32,
+    /// The tick it last spent any.
+    pub spent_at: u32,
+    /// Whether it sprinted on its last step: a sprint under way runs the bar empty, one starting
+    /// needs `SPRINT_RESERVE` of it.
+    pub sprinting: bool,
+}
+
+impl Default for Stamina {
+    /// A full bar.
+    fn default() -> Self {
+        Stamina { left: 1.0, spent_at: 0, sprinting: false }
+    }
+}
+
+impl Stamina {
+    /// One tick of it, at `tick`: whether its fighter sprints this tick, which it does if it's
+    /// `asked` to (Shift held, and walking where a sprint counts: `sim::move_player_boosted`)
+    /// and has it in it. Sprinting spends it; else it fills, once it has rested.
+    pub fn step(&mut self, asked: bool, tick: u32) -> bool {
+        use crate::config::{SPRINT_RESERVE, SPRINT_TICKS, STAMINA_REFILL_TICKS, STAMINA_REST_TICKS};
+        let sprints = asked && if self.sprinting { self.left > 0.0 } else { self.left >= SPRINT_RESERVE };
+        if sprints {
+            self.left = (self.left - 1.0 / SPRINT_TICKS as f32).max(0.0);
+            self.spent_at = tick;
+        } else if self.left < 1.0 && tick.saturating_sub(self.spent_at) >= STAMINA_REST_TICKS {
+            self.left = (self.left + 1.0 / STAMINA_REFILL_TICKS as f32).min(1.0);
+        }
+        self.sprinting = sprints;
+        sprints
+    }
+}
+
 /// Others' motion blends between updates like their position, but a height that leaps (a
 /// respawn, a waygate) is taken at once.
 fn lerp_motion(start: Motion, end: Motion, t: f32) -> Motion {
@@ -807,6 +847,10 @@ pub struct PlayerInput {
     pub jump: bool,
     /// Space held, as the client last said (`PlayerCommand::Jump`): the server's.
     pub jump_held: bool,
+    /// Shift held (`PlayerCommand::Sprint`): sprint, while its keys walk it over the ground and
+    /// its stamina lasts (`Stamina`), and no attack of its is winding up (`sim::walked_input`).
+    #[serde(default)]
+    pub sprint: bool,
     /// Abilities' keys pressed since the last tick, in order (`order_cast`), each used toward its
     /// own aim. Set by `PlayerCommand::Cast`, used up by the next tick, whether or not they could
     /// be used (as in League).
@@ -850,7 +894,7 @@ impl PlayerInput {
 }
 
 /// What a client tells the server its player should do: sent when it happens. Walks, attacks,
-/// jumps and draws carry the tick the client's prediction steps them from, and the server holds
+/// jumps, sprints and draws carry the tick the client's prediction steps them from, and the server holds
 /// each until that tick (`orders`), so the two agree; everything else is applied the moment it
 /// arrives, and shows once the server's next update comes back.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -883,6 +927,10 @@ pub enum PlayerCommand {
     /// so the prediction walks it as the server does: a shot is held drawn while it's down
     /// (`PlayerInput::draw`). Sent as it changes.
     Draw(bool, u32),
+    /// Shift held down (true) or let go: sprint (`PlayerInput::sprint`), from the tick given, as
+    /// a walk is (`Walk`), so the prediction sprints and spends its stamina just as the server
+    /// does. Sent as it changes.
+    Sprint(bool, u32),
 }
 
 impl PlayerCommand {
@@ -921,6 +969,7 @@ impl PlayerCommand {
                 input.jump_held = held;
             }
             PlayerCommand::Draw(held, _) => input.draw = held,
+            PlayerCommand::Sprint(held, _) => input.sprint = held,
         }
     }
 }
@@ -1129,6 +1178,7 @@ impl Plugin for ProtocolPlugin {
         app.component::<Cooldowns>().replicate().add_interpolation_with(hold);
         app.component::<Dashing>().replicate().add_interpolation_with(hold);
         app.component::<Motion>().replicate().add_interpolation_with(lerp_motion);
+        app.component::<Stamina>().replicate();
         // Projectiles fly on rails: clients draw them from this alone (`sim::projectile_pos`).
         app.component::<Projectile>().replicate();
     }

@@ -7,8 +7,8 @@ use lightyear::prelude::PeerId;
 
 use crate::classes::{AbilityKind, ClassId};
 use crate::map::{Map, STEP_UP};
-use crate::config::{AIR_ACCEL, AIR_CONTROL_SPEED, GRAVITY, GROUND_ACCEL, GROUND_FRICTION, JUMP_HEIGHT, RISE_GRAVITY, STEP_DOWN, STOP_SPEED};
-use crate::protocol::{AttackState, Chilled, Dashing, Hasted, LastSwing, Motion, PlayerInput, Waygate};
+use crate::config::{AIR_ACCEL, AIR_CONTROL_SPEED, GRAVITY, GROUND_ACCEL, GROUND_FRICTION, JUMP_HEIGHT, RISE_GRAVITY, SPRINT_SPEED, STEP_DOWN, STOP_SPEED};
+use crate::protocol::{AttackState, Chilled, Dashing, Hasted, LastSwing, Motion, PlayerInput, Stamina, Waygate};
 
 /// Advance a player one tick on `map`: straight the way its keys walk it, or else toward the
 /// point it was told to walk to (point-and-click), pathfinding there. Unreachable or missing
@@ -49,11 +49,12 @@ pub fn move_player(
     attack: &AttackState,
     dashing: &mut Dashing,
     motion: &mut Motion,
+    stamina: &mut Stamina,
     chilled: &Chilled,
     hasted: &Hasted,
     tick: u32,
 ) -> Vec2 {
-    move_player_boosted(map, pos, input, class, attack, dashing, motion, chilled, hasted, tick, 1.0)
+    move_player_boosted(map, pos, input, class, attack, dashing, motion, stamina, chilled, hasted, tick, 1.0)
 }
 
 /// `move_player`, its walking (not its dashing) `boost` times as fast: standing in its own rift.
@@ -70,6 +71,11 @@ pub fn move_player(
 /// (`Dash::carry`), steered by the walking keys, the dash on top. A dash or a click-to-walk sets the motion by where it
 /// went, so a dash off a ledge flies on out, and one out of a run comes out of it faster; a click-to-walk goes on at its speed, not sliding
 /// on what it went the tick before, and slides to a stop only once it's dropped.
+///
+/// Sprinting (`input.sprint`) asks for more speed (`SPRINT_SPEED`) while its keys walk it over
+/// the ground, and spends its `stamina` each tick it does; any other tick the stamina rests, and
+/// fills (`Stamina::step`). Not in the air, standing, dashing or held, where it would spend for
+/// nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn move_player_boosted(
     map: &Map,
@@ -79,6 +85,7 @@ pub fn move_player_boosted(
     attack: &AttackState,
     dashing: &mut Dashing,
     motion: &mut Motion,
+    stamina: &mut Stamina,
     chilled: &Chilled,
     hasted: &Hasted,
     tick: u32,
@@ -96,6 +103,9 @@ pub fn move_player_boosted(
     // its end (taking off, as high as the jump lifts them), so it's already up off what it's
     // rising past, and a leap from a chasm's very lip goes out over it.
     let clear = feet + if jumps { jump_speed() } else { motion.rise.max(0.0) } * TICK_DT;
+    // Sprinting: only where its keys walk it over the ground this tick.
+    let afoot = grounded && !jumps && !held && dashing.0.is_none() && attack.winding_up().is_none() && input.walk != Vec2::ZERO;
+    let sprint = if stamina.step(input.sprint && afoot, tick) { SPRINT_SPEED } else { 1.0 };
     let mut next = pos;
     if held {
         motion.along = Vec2::ZERO;
@@ -122,7 +132,7 @@ pub fn move_player_boosted(
     } else if input.walk != Vec2::ZERO || (motion.along != Vec2::ZERO && input.move_to.is_none()) {
         // Slowed by what it walks through (a marsh, wading) only with its feet in it.
         let ground = if grounded { map.speed_factor_at(pos) } else { 1.0 };
-        let wish_speed = class.def().move_speed * speed * boost * ground;
+        let wish_speed = class.def().move_speed * speed * boost * ground * sprint;
         let wish = input.walk.normalize_or_zero();
         let mut v = motion.along;
         if grounded && !jumps {

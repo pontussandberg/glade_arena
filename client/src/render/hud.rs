@@ -371,10 +371,11 @@ pub(super) fn update_key_hints(
         .map(|(slot, _)| key_label(slot))
         .collect::<Vec<_>>();
     let abilities = (abilities.join(" "), if abilities.len() == 1 { "ability" } else { "abilities" });
-    let keys: [(&str, &str); 12] = [
+    let keys: [(&str, &str); 13] = [
         ("Click", "capture the mouse"),
         ("Mouse", "look / aim"),
         ("WASD", "move"),
+        ("Hold Shift", "sprint"),
         ("Hold left click", "attack"),
         (&abilities.0, abilities.1),
         ("Space", "jump"),

@@ -1,7 +1,7 @@
 //! A fighter's stat frame: health, move speed, crit chance (hover it for what a crit does), and
 //! the auto-attack's damage and speed, in one panel.
 //! The lobby shows it for the selected fighter; in the arena it sits in the bottom-left corner
-//! for your own, its health live.
+//! for your own, its health live, with your stamina as a thin bar under it.
 //!
 //! Also the words for a class's passive and abilities, which the lobby lists and the action bar
 //! shows as tooltips.
@@ -15,7 +15,7 @@ use crate::Me;
 use crate::arena::palette;
 use crate::arena::palette::ui::ACCENT;
 use crate::lobby;
-use crate::render::{GameUi, ui_text};
+use crate::render::{GameUi, set_fill, ui_text};
 use crate::tooltip::{Side, hover_shows, tip, tip_text};
 
 pub struct StatFramePlugin;
@@ -23,12 +23,15 @@ pub struct StatFramePlugin;
 impl Plugin for StatFramePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_corner);
-        app.add_systems(Update, (spawn_my_frame, update_health, update_live_stats).chain());
+        app.add_systems(Update, (spawn_my_frame, update_health, update_stamina, update_live_stats).chain());
     }
 }
 
 /// The frame's width (pixels).
 const WIDTH: f32 = 260.0;
+
+/// How thick the stamina bar under the health is (pixels).
+const STAMINA_HEIGHT: f32 = 4.0;
 
 /// The bottom-left corner your stat frame sits in.
 #[derive(Component)]
@@ -55,6 +58,8 @@ fn spawn_corner(mut commands: Commands) {
 pub struct HealthParts {
     pub frame: Entity,
     pub text: Entity,
+    /// The stamina bar's fill (`update_stamina`): the arena's frame has one, the lobby's none.
+    pub stamina: Entity,
     /// The values live in the arena (`update_live_stats`): crit chance and attack speed.
     pub crit: Entity,
     pub speed: Entity,
@@ -79,7 +84,7 @@ pub fn spawn_frame(parent: &mut ChildSpawnerCommands, class: ClassId, style: Fra
         FrameStyle::Card => (auto(), lobby::CARD_PADDING, 0.0, lobby::card_fill()),
     };
     let placeholder = Entity::PLACEHOLDER;
-    let mut parts = HealthParts { frame: placeholder, text: placeholder, crit: placeholder, speed: placeholder, move_speed: placeholder };
+    let mut parts = HealthParts { frame: placeholder, text: placeholder, stamina: placeholder, crit: placeholder, speed: placeholder, move_speed: placeholder };
     parts.frame = parent
         .spawn((
             Node {
@@ -106,6 +111,11 @@ pub fn spawn_frame(parent: &mut ChildSpawnerCommands, class: ClassId, style: Fra
                 row.spawn(ui_text("HEALTH", 11.0, palette::ui::MUTED));
                 parts.text = row.spawn(ui_text(def.max_hp.to_string(), 11.0, palette::ui::TEXT)).id();
             });
+            if style == FrameStyle::Hud {
+                frame.spawn((Node { height: px(STAMINA_HEIGHT), ..default() }, BackgroundColor(palette::ui::MUTED.with_alpha(0.3)))).with_children(|track| {
+                    parts.stamina = track.spawn((Node { width: percent(100.0), height: percent(100.0), ..default() }, BackgroundColor(ACCENT))).id();
+                });
+            }
             for (label, value, tip) in stats(def) {
                 let name = frame
                     .spawn(Node { column_gap: px(5.0), align_items: AlignItems::Center, ..default() })
@@ -285,6 +295,21 @@ fn update_live_stats(
         if text.0 != label {
             text.0 = label;
         }
+    }
+}
+
+/// Your stamina: as much of its bar filled as your fighter is predicted to have left
+/// (`PredictedWalk`: spent as your keys spend it, not a round trip later), or as the server last
+/// said without a prediction.
+fn update_stamina(
+    me: Query<(Option<&Stamina>, Option<&crate::render::PredictedWalk>), (With<Me>, With<PlayerId>)>,
+    frame: Option<Single<&MyFrame>>,
+    mut bars: Query<&mut Node>,
+) {
+    let (Some(frame), Ok((stamina, predicted))) = (frame, me.single()) else { return };
+    let left = predicted.map(|predicted| predicted.stamina).or(stamina.map(|stamina| stamina.left)).unwrap_or(1.0);
+    if let Ok(mut bar) = bars.get_mut(frame.0.stamina) {
+        set_fill(&mut bar, left);
     }
 }
 

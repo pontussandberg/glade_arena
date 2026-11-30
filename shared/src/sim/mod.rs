@@ -23,7 +23,7 @@ mod tests {
     use crate::abilities::{self, AbilityDef, AbilitySlot, Cast, CastOrder, Cooldowns};
     use crate::classes::{AbilityKind, AttackDef, AttackKind, Chill, ClassId, FollowUp, common};
     use crate::map::Map;
-    use crate::protocol::{AttackState, Chilled, Dashing, Hasted, LastSwing, Motion, PlayerCommand, PlayerInput, Projectile, Swing, TickTime, Waygate};
+    use crate::protocol::{AttackState, Chilled, Dashing, Hasted, LastSwing, Motion, PlayerCommand, PlayerInput, Projectile, Stamina, Swing, TickTime, Waygate};
     use lightyear::prelude::PeerId;
 
     /// The tests walk and fight on the first map.
@@ -343,7 +343,7 @@ mod tests {
             let walk = walk_to(Map::tile_of(from) + IVec2::new(0, 3));
             let (_, windup) = timers(class);
             let (idle, warm) = (Dashing::default(), Chilled::default());
-            let moves = |state: &AttackState| move_player(map(), from, &walk, class, state, &mut { idle }, &mut Motion::default(), &warm, &default(), 11) != from;
+            let moves = |state: &AttackState| move_player(map(), from, &walk, class, state, &mut { idle }, &mut Motion::default(), &mut default(), &warm, &default(), 11) != from;
             let (_, winding) = attack_ticks(class, &[10], 10, 9 + windup);
             assert!(winding.winding_up().is_some() && !moves(&winding), "{}: moved during the windup", class.def().id);
             let (_, backswing) = attack_ticks(class, &[10], 10, 10 + windup);
@@ -520,7 +520,7 @@ mod tests {
             for _ in 0..ticks {
                 tick += 1;
                 let input = PlayerInput { walk, jump: jump_at == Some(tick), ..default() };
-                pos = move_player(map(), pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &default(), &default(), tick);
+                pos = move_player(map(), pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &mut default(), &default(), &default(), tick);
                 out.push((pos, motion));
             }
         }
@@ -542,7 +542,7 @@ mod tests {
         for tick in 1..=ticks {
             let input = PlayerInput { walk: way, aim: way, fire: click == Some(tick), draw: held.contains(&tick), jump: jump == Some(tick), ..default() };
             let boost = winding_speed(class, &attack);
-            pos = move_player_boosted(map(), pos, &input, class, &AttackState::default(), &mut Dashing::default(), &mut motion, &default(), &default(), tick, boost);
+            pos = move_player_boosted(map(), pos, &input, class, &AttackState::default(), &mut Dashing::default(), &mut motion, &mut default(), &default(), &default(), tick, boost);
             attack = step_attack(tick, PeerId::Netcode(1), class, pos, &input, attack).0;
             out.push((pos, motion, attack));
         }
@@ -627,7 +627,7 @@ mod tests {
         let (mut pos, mut motion) = (from, Motion::default());
         for tick in 1..=ticks + 30 {
             let input = PlayerInput { move_to: (tick <= ticks + 10).then_some(goal), ..default() };
-            pos = move_player(map(), pos, &input, class, &AttackState::default(), &mut Dashing::default(), &mut motion, &default(), &default(), tick);
+            pos = move_player(map(), pos, &input, class, &AttackState::default(), &mut Dashing::default(), &mut motion, &mut default(), &default(), &default(), tick);
             if tick + 2 == ticks {
                 assert_ne!(pos, goal, "there too soon");
             }
@@ -650,6 +650,110 @@ mod tests {
         assert!(speed(48 + 40) < top * 0.1, "still sliding at {}", speed(88));
         assert_eq!(speed(143), 0.0, "never came to rest");
         assert!(run[143].0.x > run[47].0.x + 0.1, "slid on less than a short way: {} m", run[143].0.x - run[47].0.x);
+    }
+
+    /// A player's fighter stepped as the server steps it (`walk_attacking`), by the input `keys`
+    /// gives each tick (from tick 1), its stamina kept from tick to tick and no sprinting through
+    /// a windup (`walked_input`): where it is, how it moves, its stamina and its attack, tick by
+    /// tick.
+    fn sprint_ticks(class: ClassId, from: Vec2, ticks: u32, keys: impl Fn(u32) -> PlayerInput) -> Vec<(Vec2, Motion, Stamina, AttackState)> {
+        let (mut pos, mut motion, mut stamina, mut attack, mut out) = (from, Motion::default(), Stamina::default(), AttackState::default(), Vec::new());
+        for tick in 1..=ticks {
+            let input = keys(tick);
+            let boost = winding_speed(class, &attack);
+            pos = move_player_boosted(map(), pos, &walked_input(&input, &attack), class, &AttackState::default(), &mut Dashing::default(), &mut motion, &mut stamina, &default(), &default(), tick, boost);
+            attack = step_attack(tick, PeerId::Netcode(1), class, pos, &input, attack).0;
+            out.push((pos, motion, stamina, attack));
+        }
+        out
+    }
+
+    /// `way` and back again, turning every second: a long run on a short stretch of open ground.
+    fn to_and_fro(way: Vec2, tick: u32) -> Vec2 {
+        if (tick / TICK_HZ as u32).is_multiple_of(2) { way } else { -way }
+    }
+
+    #[test]
+    fn a_sprint_is_faster_than_a_walk_runs_the_bar_empty_and_starts_again_only_with_a_reserve() {
+        use crate::config::{SPRINT_RESERVE, SPRINT_SPEED, SPRINT_TICKS, STAMINA_REFILL_TICKS, STAMINA_REST_TICKS};
+        let (class, from) = (fighter(), spawns()[0]);
+        let top = class.def().move_speed;
+        let way = open_way(from, 12.0);
+        // Shift held all the while.
+        let run = sprint_ticks(class, from, SPRINT_TICKS + 2 * STAMINA_REST_TICKS + STAMINA_REFILL_TICKS, |tick| PlayerInput { walk: to_and_fro(way, tick), sprint: true, ..default() });
+        let at = |tick: u32| run[tick as usize - 1];
+        let speed = |tick: u32| at(tick).1.along.length();
+        let almost = TICK_HZ as u32 - 2;
+        assert!((speed(almost) - top * SPRINT_SPEED).abs() < top * 0.02, "sprinting at {} of {} m/s", speed(almost), top * SPRINT_SPEED);
+        // A full bar lasts its time, to the tick.
+        assert!(at(SPRINT_TICKS - 1).2.left > 0.0 && at(SPRINT_TICKS - 1).2.sprinting, "the bar ran out early");
+        assert!(at(SPRINT_TICKS).2.left < 1e-4, "the bar outlasted its time: {} left", at(SPRINT_TICKS).2.left);
+        // Empty, it walks: no faster than a walk once the ground has slowed it, and nothing comes
+        // back before it has rested.
+        assert!(!at(SPRINT_TICKS + 1).2.sprinting, "sprinting on an empty bar");
+        let rested = SPRINT_TICKS + STAMINA_REST_TICKS;
+        assert!((SPRINT_TICKS..rested).all(|tick| at(tick).2.left < 1e-4), "the bar filled before it had rested");
+        assert!(at(rested).2.left > 0.0, "the bar didn't fill once rested");
+        // A turn is on a second's tick: a little before the next one it's long up to speed.
+        let walking = (SPRINT_TICKS / TICK_HZ as u32 + 1) * TICK_HZ as u32 - 2;
+        assert!(walking < rested + (SPRINT_RESERVE * STAMINA_REFILL_TICKS as f32) as u32, "the test looks for a walk after the next sprint has started");
+        assert!((speed(walking) - top).abs() < top * 0.02, "walking at {} of {top} m/s on an empty bar", speed(walking));
+        // It sprints again only once the reserve is back: not a tick sooner, and then at once.
+        let again = (SPRINT_TICKS + 1..=run.len() as u32).find(|&tick| at(tick).2.sprinting).expect("never sprinted again");
+        assert!(at(again - 1).2.left >= SPRINT_RESERVE, "sprinting again on {} of the bar", at(again - 1).2.left);
+        assert!(at(again - 2).2.left < SPRINT_RESERVE, "waited longer than the reserve to sprint again");
+    }
+
+    #[test]
+    fn stamina_fills_after_a_rest_and_is_spent_only_walking_on_the_ground() {
+        use crate::config::{SPRINT_TICKS, STAMINA_REFILL_TICKS, STAMINA_REST_TICKS};
+        let (class, from) = (fighter(), spawns()[0]);
+        let way = open_way(from, 12.0);
+        // Half the bar sprinted away, then Shift let go, walking on.
+        let half = SPRINT_TICKS / 2;
+        let run = sprint_ticks(class, from, half + STAMINA_REST_TICKS + STAMINA_REFILL_TICKS, |tick| PlayerInput { walk: to_and_fro(way, tick), sprint: tick <= half, ..default() });
+        let left = |tick: u32| run[tick as usize - 1].2.left;
+        assert!((left(half) - 0.5).abs() < 1e-4, "{} left after half its time", left(half));
+        assert!((half..half + STAMINA_REST_TICKS).all(|tick| left(tick) == left(half)), "filling before it had rested");
+        assert!(left(half + STAMINA_REST_TICKS) > left(half), "not filling once rested");
+        assert!(left(half + STAMINA_REST_TICKS + STAMINA_REFILL_TICKS / 2) > 0.999, "half a bar took longer than half its time to fill");
+        assert!(run.iter().all(|(.., stamina, _)| stamina.left <= 1.0), "more than a full bar");
+        // Shift held standing still spends nothing.
+        let stood = sprint_ticks(class, from, TICK_HZ as u32, |_| PlayerInput { sprint: true, ..default() });
+        assert!(stood.iter().all(|(_, _, stamina, _)| stamina.left == 1.0 && !stamina.sprinting), "sprinting on the spot");
+        // Nor in the air: a jump out of a sprint spends nothing till it lands.
+        let jump_at = TICK_HZ as u32 / 2;
+        let leapt = sprint_ticks(class, from, TICK_HZ as u32 * 2, |tick| PlayerInput { walk: way, sprint: true, jump: tick == jump_at, ..default() });
+        let airborne: Vec<u32> = (jump_at + 1..=leapt.len() as u32).filter(|&tick| leapt[tick as usize - 1].1.height > 0.0).collect();
+        assert!(airborne.len() > 5, "the jump never left the ground");
+        let taken_off = leapt[jump_at as usize - 1].2.left;
+        assert!(airborne.iter().all(|&tick| !leapt[tick as usize - 1].2.sprinting && leapt[tick as usize - 1].2.left >= taken_off), "spent stamina in the air");
+    }
+
+    #[test]
+    fn a_sprint_drops_to_a_walk_while_an_attack_winds_up_and_cant_start_in_one() {
+        use crate::config::SPRINT_SPEED;
+        let (class, from) = (fighter(), spawns()[0]);
+        let top = class.def().move_speed;
+        let (_, windup) = timers(class);
+        let way = open_way(from, 14.0);
+        let click = TICK_HZ as u32;
+        // Shift held from `shift` on, a click on `click`: through the windup it walks, spending
+        // nothing; with the swing off it sprints.
+        for shift in [1, click + 2] {
+            let run = sprint_ticks(class, from, click + windup + 12, |tick| PlayerInput { walk: way, aim: way, sprint: tick >= shift, fire: tick == click, ..default() });
+            let at = |tick: u32| run[tick as usize - 1];
+            assert!(at(click + 1).3.winding_up().is_some() && at(click + windup).3.winding_up().is_none(), "the swing isn't where the test thinks");
+            assert_eq!(at(click).2.sprinting, shift == 1, "before the click");
+            for tick in click + 1..=click + windup {
+                assert!(!at(tick).2.sprinting && at(tick).2.left >= at(click).2.left, "sprinting at tick {tick} of the windup (Shift from {shift})");
+            }
+            let walking = at(click + windup).1.along.length();
+            assert!(walking <= top * 1.02, "going {walking} of {top} m/s at the end of the windup");
+            assert!(at(click + windup + 1).2.sprinting, "not sprinting once the swing is off");
+            let after = at(click + windup + 12).1.along.length();
+            assert!((after - top * SPRINT_SPEED).abs() < top * 0.02, "sprinting at {after} after the swing");
+        }
     }
 
     #[test]
@@ -683,7 +787,7 @@ mod tests {
                 let stuck = pos.distance(was) < 0.01 && pos.distance(target) > 0.3;
                 was = pos;
                 let input = PlayerInput { walk, jump: hop && grounded && stuck, ..default() };
-                pos = move_player(yard, pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &default(), &default(), tick);
+                pos = move_player(yard, pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &mut default(), &default(), &default(), tick);
             }
         }
         (pos, motion.height)
@@ -779,7 +883,7 @@ mod tests {
             for _ in 0..ticks {
                 tick += 1;
                 let input = PlayerInput { walk, ..default() };
-                pos = move_player(yard, pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &default(), &default(), tick);
+                pos = move_player(yard, pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &mut default(), &default(), &default(), tick);
                 out.push((pos, motion));
             }
         }
@@ -813,7 +917,7 @@ mod tests {
         for tick in 1..=4 * TICK_HZ as u32 {
             let before = motion;
             let grounded = before.height <= yard.floor_at(pos, before.height) + 1e-3;
-            pos = move_player(yard, pos, &PlayerInput { jump: true, ..default() }, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &default(), &default(), tick);
+            pos = move_player(yard, pos, &PlayerInput { jump: true, ..default() }, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &mut default(), &default(), &default(), tick);
             // A jump's kick: going up, from standing or falling (landing only stops the fall).
             if motion.rise > 0.0 && before.rise <= 0.0 {
                 assert!(grounded, "jumped in the air on tick {tick}, {} m up", before.height);
@@ -831,7 +935,7 @@ mod tests {
         let (mut pos, mut motion) = (from, Motion { along: way * going, height: map().height_at(from), ..default() });
         for tick in 1..=2 * TICK_HZ as u32 {
             let input = PlayerInput { walk: side, jump_held: true, ..default() };
-            pos = move_player(map(), pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &default(), &default(), tick);
+            pos = move_player(map(), pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &mut default(), &default(), &default(), tick);
         }
         let (across, on) = (motion.along.dot(side), motion.along.dot(way));
         assert!(across <= crate::config::AIR_CONTROL_SPEED + 1e-3, "turned aside {across} m/s by the key alone");
@@ -1128,7 +1232,7 @@ mod tests {
         while state.dashing.0.is_some() {
             tick += 1;
             assert!(tick < 1000, "the dash never ended");
-            pos = move_player(map(), pos, &PlayerInput { walk, ..default() }, class, &AttackState::default(), &mut state.dashing, &mut motion, chilled, hasted, tick);
+            pos = move_player(map(), pos, &PlayerInput { walk, ..default() }, class, &AttackState::default(), &mut state.dashing, &mut motion, &mut default(), chilled, hasted, tick);
             assert!(map().walkable_at(pos), "dashed into a wall at {pos}");
             state = step_kit(tick, class, pos, &PlayerInput::default(), chilled, state).0;
         }
@@ -1223,7 +1327,7 @@ mod tests {
         let (_, winding) = attack_ticks(class, &[10], 10, 10);
         let (kit, _) = step_kit(11, class, from, &press_first(Vec2::Y), &default(), default());
         assert!(kit.dashing.0.is_some(), "no dash mid-windup");
-        let moved = move_player(map(), from, &PlayerInput::default(), class, &winding, &mut { kit.dashing }, &mut Motion::default(), &default(), &default(), 11);
+        let moved = move_player(map(), from, &PlayerInput::default(), class, &winding, &mut { kit.dashing }, &mut Motion::default(), &mut default(), &default(), &default(), 11);
         assert_ne!(moved, from, "the dash didn't move you mid-windup");
         let (_, windup) = timers(class);
         let (released, _) = (11..=10 + windup).fold((None, winding), |(released, state), tick| {
@@ -1255,7 +1359,7 @@ mod tests {
         let from = spawns()[0];
         let walk = walk_to(Map::tile_of(from) + IVec2::new(0, 3));
         let (attack, ability) = (AttackState::default(), Dashing::default());
-        let step = |chilled: &Chilled| move_player(map(), from, &walk, chiller(), &attack, &mut { ability }, &mut Motion::default(), chilled, &default(), 101).distance(from);
+        let step = |chilled: &Chilled| move_player(map(), from, &walk, chiller(), &attack, &mut { ability }, &mut Motion::default(), &mut default(), chilled, &default(), 101).distance(from);
         assert!((step(&chilled) - step(&Chilled::default()) * (1.0 - chill.slow)).abs() < 1e-5);
 
         // A weaker slow that lasts longer is kept beside it: the stronger one is what slows
@@ -1301,7 +1405,7 @@ mod tests {
         let walk = walk_to(Map::tile_of(from) + IVec2::new(0, 3));
         let class = dasher();
         let (attack, idle, warm) = (AttackState::default(), Dashing::default(), Chilled::default());
-        let step = |tick| move_player(map(), from, &walk, class, &attack, &mut { idle }, &mut Motion::default(), &warm, &hasted, tick).distance(from);
+        let step = |tick| move_player(map(), from, &walk, class, &attack, &mut { idle }, &mut Motion::default(), &mut default(), &warm, &hasted, tick).distance(from);
         let normal = class.def().move_speed * TICK_DT;
         assert!((step(100) - normal).abs() < 1e-5, "hasted on the tick it was taken");
         assert!((step(101) - normal * HASTE_FACTOR).abs() < 1e-5);
@@ -1326,8 +1430,8 @@ mod tests {
         let walk = walk_to(Map::tile_of(from) + IVec2::new(0, 3));
         let class = dasher();
         let (attack, idle) = (AttackState::default(), Dashing::default());
-        assert_eq!(move_player(map(), from, &walk, class, &attack, &mut { idle }, &mut Motion::default(), &chilled, &default(), 11), from, "walked while rooted");
-        assert_ne!(move_player(map(), from, &walk, class, &attack, &mut { idle }, &mut Motion::default(), &chilled, &default(), 11 + TICK_HZ as u32), from, "still rooted after it wore off");
+        assert_eq!(move_player(map(), from, &walk, class, &attack, &mut { idle }, &mut Motion::default(), &mut default(), &chilled, &default(), 11), from, "walked while rooted");
+        assert_ne!(move_player(map(), from, &walk, class, &attack, &mut { idle }, &mut Motion::default(), &mut default(), &chilled, &default(), 11 + TICK_HZ as u32), from, "still rooted after it wore off");
 
         let (state, _) = step_kit(11, class, from, &press_first(Vec2::X), &chilled, default());
         assert!(state.dashing.0.is_none() && state.cooldowns.used_at(ONE).is_none(), "dashed (or spent the cooldown) while rooted");
@@ -1335,7 +1439,7 @@ mod tests {
         // A dash in progress when the root lands goes no further, and ends.
         let (dashing, _) = step_kit(9, class, from, &press_first(Vec2::X), &default(), default());
         assert!(dashing.dashing.0.is_some());
-        assert_eq!(move_player(map(), from, &walk, class, &attack, &mut { dashing.dashing }, &mut Motion::default(), &chilled, &default(), 11), from, "dashed on while rooted");
+        assert_eq!(move_player(map(), from, &walk, class, &attack, &mut { dashing.dashing }, &mut Motion::default(), &mut default(), &chilled, &default(), 11), from, "dashed on while rooted");
         let (stopped, _) = step_kit(11, class, from, &PlayerInput::default(), &chilled, dashing);
         assert!(stopped.dashing.0.is_none(), "the dash should stop");
     }
@@ -1426,8 +1530,8 @@ mod tests {
         // Walking there is that much faster.
         let walk = PlayerInput { walk: Vec2::X, ..default() };
         let (idle, warm) = (Dashing::default(), Chilled::default());
-        let plain = move_player(map(), at, &walk, class, &AttackState::default(), &mut { idle }, &mut Motion::default(), &warm, &default(), 11).distance(at);
-        let boosted = move_player_boosted(map(), at, &walk, class, &AttackState::default(), &mut { idle }, &mut Motion::default(), &warm, &default(), 11, 1.0 + def.haste).distance(at);
+        let plain = move_player(map(), at, &walk, class, &AttackState::default(), &mut { idle }, &mut Motion::default(), &mut default(), &warm, &default(), 11).distance(at);
+        let boosted = move_player_boosted(map(), at, &walk, class, &AttackState::default(), &mut { idle }, &mut Motion::default(), &mut default(), &warm, &default(), 11, 1.0 + def.haste).distance(at);
         assert!((boosted - plain * (1.0 + def.haste)).abs() < 1e-4, "{boosted} vs {plain}");
     }
 
@@ -1466,7 +1570,7 @@ mod tests {
         let DashDef { distance, ticks, .. } = dash_def();
         let mut dashing = Dashing(Some(dash_def().start(ONE, Vec2::X, Vec2::X * 100.0, 10)));
         let warm = Chilled::default();
-        let moved = move_player(wilds, from, &PlayerInput::default(), class, &AttackState::default(), &mut dashing, &mut Motion::default(), &warm, &default(), 11);
+        let moved = move_player(wilds, from, &PlayerInput::default(), class, &AttackState::default(), &mut dashing, &mut Motion::default(), &mut default(), &warm, &default(), 11);
         // Its first tick, the longest of an eased-out dash.
         let first = distance * (1.0 - (1.0 - 1.0 / ticks as f32).powi(2));
         assert!((moved.distance(from) - first).abs() < 1e-4, "moved {} the first tick, not {first}", moved.distance(from));
@@ -1506,7 +1610,7 @@ mod tests {
         let mut lowest = motion.height;
         for tick in 1..=ticks {
             let input = PlayerInput { walk: way.as_vec2(), jump: jump && tick == 1, ..default() };
-            pos = move_player(m, pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &default(), &default(), tick);
+            pos = move_player(m, pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, &mut default(), &default(), &default(), tick);
             fell |= m.fell_in(pos, motion.height);
             lowest = lowest.min(motion.height);
         }
