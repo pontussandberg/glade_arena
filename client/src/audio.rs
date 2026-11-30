@@ -654,11 +654,17 @@ mod web {
         me: Query<(&arena_shared::protocol::Pos, &arena_shared::protocol::PlayerId), With<crate::Me>>,
         camera: Res<crate::camera::CameraMode>,
         settings: Res<crate::settings::Settings>,
+        screen: Res<State<crate::rooms::Screen>>,
     ) {
         if queue.sounds.is_empty() && queue.hushes.is_empty() {
             return;
         }
-        let sounds = std::mem::take(&mut queue.sounds);
+        let mut sounds = std::mem::take(&mut queue.sounds);
+        // Out of the arena (in the room's lobby, our fighter perhaps left standing in the match)
+        // only the run's own news is heard: nothing of the fight, nor of our fighter in it.
+        if *screen.get() != crate::rooms::Screen::InGame {
+            sounds.retain(|sound| matches!(sound.kind, Sfx::Horn | Sfx::BossHorn | Sfx::Dirge));
+        }
         let hushes = std::mem::take(&mut queue.hushes);
         if audio.0.is_none() {
             audio.0 = AudioOut::new(settings.volume);

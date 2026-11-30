@@ -1283,6 +1283,14 @@ mod tests {
             many.apply(Chill { slow: 0.1 * n as f32, slow_ticks: 100, root_ticks: 0, lift_ticks: 0 }, 100);
         }
         assert!((many.speed_factor(101) - (1.0 - 0.1 * (crate::protocol::SLOWS as f32 + 2.0))).abs() < 1e-6);
+        // With no place left, one another outdoes (as strong and as long) goes before a weaker
+        // one that outlasts them all, so that one still slows once the rest are up.
+        let mut full = Chilled::default();
+        full.apply(Chill { slow: 0.1, slow_ticks: 1000, root_ticks: 0, lift_ticks: 0 }, 100);
+        for n in 2..=crate::protocol::SLOWS as u32 + 1 {
+            full.apply(Chill { slow: 0.1 * n as f32, slow_ticks: 100, root_ticks: 0, lift_ticks: 0 }, 100);
+        }
+        assert!((full.speed_factor(500) - 0.9).abs() < 1e-6, "the lasting weak slow was dropped");
     }
 
     #[test]

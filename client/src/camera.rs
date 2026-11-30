@@ -265,6 +265,10 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraMode>();
         app.init_resource::<Shake>();
+        app.init_resource::<HandMotion>();
+        // Every frame, whether the camera's controls run or not: a reader left idle while they're
+        // held off (the menu open, the lobby) would hand them what the mouse did meanwhile.
+        app.add_systems(Update, gather_hand_motion.before(CameraMoves));
         // In the game only: what's left of a shake as it's left doesn't shake the lobby.
         app.add_systems(Update, shake_camera.in_set(CameraMoves).after(CameraControl).run_if(in_state(crate::rooms::Screen::InGame)));
         app.configure_sets(
@@ -277,6 +281,14 @@ impl Plugin for CameraPlugin {
         app.add_systems(OnExit(crate::rooms::Screen::InGame), free_cursor);
         app.add_systems(Update, (next_fighter, first_person, follow_camera).chain().in_set(CameraControl));
     }
+}
+
+/// This frame's mouse movement, the browser's stray pointer jumps left out (`MOUSE_GLITCH_PX`).
+#[derive(Resource, Default)]
+struct HandMotion(Vec2);
+
+fn gather_hand_motion(mut motions: MessageReader<MouseMotion>, mut hand: ResMut<HandMotion>) {
+    hand.0 = motions.read().map(|motion| motion.delta).filter(|moved| moved.length() <= MOUSE_GLITCH_PX).sum();
 }
 
 /// Where cameras are moved: the normal controls (`CameraControl`) and the lobby's stage camera.
@@ -425,7 +437,7 @@ fn follow_camera(
     // Written only on wasm: the browser's own ESC is pressed into it.
     #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))] mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
-    mut motions: MessageReader<MouseMotion>,
+    hand: Res<HandMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     hud: Query<
         (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
@@ -476,7 +488,7 @@ fn follow_camera(
     }
     let turn = TURN_SPEED * settings.sensitivity;
     let pitch_range = if mode.first_person { FIRST_PERSON_PITCH } else { PITCH_RANGE };
-    let delta: Vec2 = motions.read().map(|motion| motion.delta).filter(|moved| moved.length() <= MOUSE_GLITCH_PX).sum();
+    let delta = hand.0;
     if mode.locked {
         if delta != Vec2::ZERO {
             mode.orbit.turn(delta * turn, pitch_range);
@@ -561,7 +573,8 @@ fn follow_camera(
             let mid = (clear + blocked) / 2.0;
             if hidden(mid) { blocked = mid } else { clear = mid }
         }
-        distance = (clear - WALL_MARGIN).max(CRAMPED_DISTANCE);
+        // Never past where it's clear: a wall nearer than the cramped distance holds it nearer.
+        distance = (clear - WALL_MARGIN).max(CRAMPED_DISTANCE.min(clear / 2.0));
     }
     // Nor into the ground: back from where it looks, the first step down into a hillside stops
     // it short.
