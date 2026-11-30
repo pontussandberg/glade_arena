@@ -5,6 +5,8 @@
 
 use std::f32::consts::TAU;
 
+use lightyear::prelude::PeerId;
+
 use super::*;
 use crate::Me;
 use crate::arena::to_world;
@@ -12,10 +14,27 @@ use crate::audio::{Reach, Sfx, SoundQueue};
 use crate::camera::Shake;
 use crate::swish::noise;
 
-/// Whether we last saw this fighter alive: a burst plays only for a death we watch happen, not
-/// for one already dead when it first appears.
+/// A fighter's health as we last saw it change, and the running number of its latest hit then
+/// (`RecentHits::seq`). A burst plays only for a death we watch happen, not for one already dead
+/// when it first appears, and a death is someone's kill only when the hits since add up to it.
 #[derive(Component)]
-pub(super) struct SeenAlive(bool);
+pub(super) struct SeenAlive {
+    health: i32,
+    seq: u32,
+}
+
+/// Whose blow brought a fighter down from `health`, going by the hits it took since the one
+/// numbered `seen`: who dealt the last of them, when together they took all it had left. `None`
+/// when they didn't, so it died of something that is no hit (a fall into a chasm), which is no
+/// one's kill. With hits in between already dropped from the list they can't be added up, and
+/// the last one is taken for the blow.
+fn killer(hits: &RecentHits, seen: u32, health: i32) -> Option<PeerId> {
+    let new = || hits.0.iter().filter(move |hit| hit.seq > seen);
+    let last = new().last().filter(|hit| hit.kind != HitKind::Heal)?;
+    let lost: i32 = new().map(|hit| if hit.kind == HitKind::Heal { -hit.amount } else { hit.amount }).sum();
+    let whole = new().next().is_some_and(|first| first.seq == seen + 1);
+    (lost >= health || !whole).then_some(last.by).flatten()
+}
 
 /// How hard a kill shakes the camera right next to us, and how far away one still registers.
 const SHAKE: f32 = 0.16;
@@ -39,19 +58,20 @@ pub(super) fn burst_deaths(
     mut sounds: ResMut<SoundQueue>,
     me: Query<&Pos, With<Me>>,
     map: Res<crate::rooms::CurrentMap>,
-    mut fighters: Query<(Entity, &ClassId, &Pos, &Health, Option<&mut SeenAlive>, Has<Elite>, Option<&arena_shared::protocol::Motion>, Option<&arena_shared::protocol::RecentHits>), Changed<Health>>,
+    mut fighters: Query<(Entity, &ClassId, &Pos, &Health, Option<&mut SeenAlive>, Has<Elite>, Option<&arena_shared::protocol::Motion>, Option<&RecentHits>), Changed<Health>>,
     mut seed: Local<u32>,
     mut chain: Local<(f32, u32)>,
 ) {
     let now = time.elapsed_secs();
     for (fighter, class, pos, health, seen, elite, motion, hits) in &mut fighters {
+        let seq = hits.map_or(0, RecentHits::seq);
         let Some(mut seen) = seen else {
-            commands.entity(fighter).insert(SeenAlive(health.alive()));
+            commands.entity(fighter).insert(SeenAlive { health: health.0, seq });
             continue;
         };
-        let was_alive = std::mem::replace(&mut seen.0, health.alive());
+        let before = std::mem::replace(&mut *seen, SeenAlive { health: health.0, seq });
         // Players don't burst: they fall where they stood (`downed`).
-        if !was_alive || health.alive() || class.def().playable {
+        if before.health <= 0 || health.alive() || class.def().playable {
             continue;
         }
         *seed = seed.wrapping_add(1);
@@ -73,9 +93,10 @@ pub(super) fn burst_deaths(
             match def.is_boss() {
                 true => sounds.push(Sfx::BossKill, 1.0),
                 false => {
-                    // Where it fell, as far as a fight carries; our own kill (the last blow was
-                    // ours) as far as our own doing does, so it's never quite unheard.
-                    let killer = hits.and_then(|hits| hits.0.last()).and_then(|hit| hit.by);
+                    // Where it fell, as far as a fight carries; our own kill (the blow that
+                    // brought it down was ours) as far as our own doing does, so it's never
+                    // quite unheard. One that fell to its death is no one's.
+                    let killer = hits.and_then(|hits| killer(hits, before.seq, before.health));
                     let gain = if elite { 1.0 } else { 0.8 };
                     sounds.add(Sfx::Kill, gain).from(pos.0, Reach::Combat).by(killer).pitched(1.0 + CHAIN_STEP * chain.1 as f32);
                 }
@@ -175,5 +196,36 @@ fn burst(commands: &mut Commands, art: &FxArt, now: f32, at: Vec3, size: f32, bo
             .flicker(0.35)
             .shrink(0.25);
         put(commands, &art.mote, part);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hits(list: &[(u32, i32, HitKind, Option<PeerId>)]) -> RecentHits {
+        RecentHits(list.iter().map(|&(seq, amount, kind, by)| Hit { seq, amount, kind, by }).collect())
+    }
+
+    /// A death is the kill of whoever dealt the blow that took the last of the health, and no
+    /// one's when the hits since we last saw it don't add up to what it had (it fell).
+    #[test]
+    fn a_fall_is_no_ones_kill() {
+        let (a, b) = (Some(PeerId::Netcode(1)), Some(PeerId::Netcode(2)));
+        let (hit, heal) = (HitKind::Damage, HitKind::Heal);
+        // The blow that brought it down, alone or after another's in the same update.
+        assert_eq!(killer(&hits(&[(1, 30, hit, b), (2, 20, HitKind::Crit, a)]), 1, 20), a);
+        assert_eq!(killer(&hits(&[(1, 30, hit, a), (2, 20, hit, b)]), 0, 50), b);
+        // Hit a while ago, then a fall: no new hit.
+        assert_eq!(killer(&hits(&[(1, 30, hit, a)]), 1, 20), None);
+        assert_eq!(killer(&RecentHits::default(), 0, 50), None);
+        // Hit and fallen in one update: the hit left it standing.
+        assert_eq!(killer(&hits(&[(1, 30, hit, b), (2, 20, hit, a)]), 1, 50), None);
+        // A heal in between counts against the hits; a heal last is no blow.
+        assert_eq!(killer(&hits(&[(1, 10, heal, None), (2, 20, hit, a)]), 0, 20), None);
+        assert_eq!(killer(&hits(&[(1, 10, heal, None), (2, 30, hit, a)]), 0, 20), a);
+        assert_eq!(killer(&hits(&[(1, 30, hit, a), (2, 10, heal, None)]), 0, 20), None);
+        // Hits in between dropped from the list: the last one is taken for the blow.
+        assert_eq!(killer(&hits(&[(5, 1, hit, b), (6, 1, hit, a)]), 2, 50), a);
     }
 }
