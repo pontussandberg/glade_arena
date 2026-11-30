@@ -254,6 +254,49 @@ fn practice_is_unlisted_and_fighters_step_out_to_the_lobby() {
     });
 }
 
+/// A player cut off in a match with others keeps their place a while: their fighter stands where
+/// it was, and is theirs again, as it is, when their client gets through again (it tries by
+/// itself).
+#[test]
+fn a_player_cut_off_in_a_match_comes_back_to_their_place() {
+    let mut g = guests(5905, &["revenant", "javelinist"], |_| {});
+    g.ask(1, RoomRequest::Create { name: "Lobby".into(), mode: Mode::Ffa, map: MapId::default(), password: None });
+    g.until(Duration::from_secs(5), "B in its lobby, listed", |g| g.room(1).is_some() && g.rooms_listed(0).len() == 1);
+    let key = g.rooms_listed(0)[0].key;
+    g.ask(0, RoomRequest::Join(key, None));
+    g.until(Duration::from_secs(5), "A in the lobby", |g| g.room(1).is_some_and(|r| r.members.len() == 2));
+    g.ask(0, RoomRequest::Ready(true));
+    g.until(Duration::from_secs(5), "A ready", |g| g.room(1).is_some_and(|r| r.all_ready()));
+    g.ask(1, RoomRequest::Start);
+    g.until(Duration::from_secs(10), "both fighting", |g| player::<Health>(&mut g.server, A).is_some() && player::<Health>(&mut g.server, B).is_some());
+    let fighters_of_a = |g: &mut Group| {
+        let mut q = g.server.world_mut().query::<(Entity, &PlayerId)>();
+        q.iter(g.server.world()).filter(|(_, id)| id.0 == peer(A)).map(|(fighter, _)| fighter).collect::<Vec<_>>()
+    };
+    let fighter = fighters_of_a(&mut g);
+    assert_eq!(fighter.len(), 1);
+
+    // A's connection goes.
+    let client = {
+        let world = g.clients[0].world_mut();
+        world.query_filtered::<Entity, With<Client>>().single(world).expect("A's client")
+    };
+    g.clients[0].world_mut().trigger(Disconnect { entity: client });
+    g.until(Duration::from_secs(5), "B sees A out of the arena, still a member", |g| {
+        g.room(1).is_some_and(|r| r.members.len() == 2 && r.members.iter().filter(|m| m.in_arena).count() == 1)
+    });
+    assert_eq!(fighters_of_a(&mut g), fighter, "A's fighter isn't left standing");
+    let stood = player::<Pos>(&mut g.server, A).unwrap();
+
+    // And comes back by itself: the same fighter, theirs to walk again.
+    g.until(Duration::from_secs(15), "A back in the arena", |g| g.room(1).is_some_and(|r| r.members.iter().filter(|m| m.in_arena).count() == 2));
+    assert_eq!(fighters_of_a(&mut g), fighter, "A came back as another fighter");
+    g.until(Duration::from_secs(10), "A's fighter walking again", |g| {
+        edit_input(&mut g.clients[0], |input| input.walk = Vec2::X);
+        player::<Pos>(&mut g.server, A).is_some_and(|pos| pos.0.distance(stood.0) > 0.5)
+    });
+}
+
 /// A started lobby (a quick-joined run is, from the off) can't be joined from the list: it shows
 /// in progress and a join is turned down. Quick-joining it by name works until its first wave
 /// comes; after that it makes a fresh one.

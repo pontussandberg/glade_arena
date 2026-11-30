@@ -67,8 +67,9 @@ pub(super) fn fighter(id: PeerId, class: ClassId, room: InRoom, team: Team, at: 
     )
 }
 
-/// A room member's fighter, as `class`, on `team`. Despawned with the client's link when it
-/// disconnects; `rooms.rs` despawns it when the member leaves the room.
+/// A room member's fighter, as `class`, on `team`. Not gone with its client's link by itself
+/// (`Lifetime::Persistent`): `rooms.rs` removes it when the member leaves the room, which a
+/// client that disconnects does too, unless its place in a match is being held for it.
 pub(super) fn spawn_player(commands: &mut Commands, link: Entity, id: PeerId, class: ClassId, room: InRoom, team: Team) -> Entity {
     commands
         .spawn((
@@ -80,7 +81,7 @@ pub(super) fn spawn_player(commands: &mut Commands, link: Entity, id: PeerId, cl
             PlayerInput::default(),
             (Satchel::default(), ItemState::default()),
             // Replication starts in `place_players`, once it has a real position.
-            ControlledBy { owner: link, lifetime: default() },
+            ControlledBy { owner: link, lifetime: Lifetime::Persistent },
         ))
         .id()
 }

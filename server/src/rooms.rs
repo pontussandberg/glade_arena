@@ -80,10 +80,27 @@ impl Plugin for RoomsPlugin {
         app.add_systems(
             Update,
             // A class picked with a request (practice, the way in) is known when it's handled.
-            (greet, handle_class_choices, handle_requests, take_out_idle, send_updates, end_lingering, drop_the_silent).chain().in_set(RoomSystems),
+            (greet, handle_class_choices, handle_requests, take_out_idle, give_up_held_places, send_updates, end_lingering, drop_the_silent).chain().in_set(RoomSystems),
         );
         app.add_observer(keep_to_a_few_an_address);
         app.add_systems(FixedUpdate, note_activity);
+    }
+}
+
+/// How long a player whose connection dropped in a match with others has to come back to it.
+const HELD_FOR: Duration = Duration::from_secs(45);
+
+/// A place held for a dropped player (`forget_disconnected`) is given up once their time is up:
+/// they've left the room, as one who disconnected outside a match does at once.
+fn give_up_held_places(mut lobby: ResMut<Lobby>, mut ctx: Ctx) {
+    let now = ctx.time.elapsed();
+    let up: Vec<Entity> = lobby.guests.iter().filter(|(_, guest)| guest.away_until.is_some_and(|until| now >= until)).map(|(place, _)| *place).collect();
+    for place in up {
+        leave(&mut lobby, &mut ctx, place);
+        if let Some(guest) = lobby.guests.remove(&place) {
+            info!(guest = guest.id, name = guest.name, "guest didn't come back: their place is given up");
+        }
+        ctx.commands.entity(place).try_despawn();
     }
 }
 
@@ -214,6 +231,11 @@ struct Guest {
     /// removing one are commands, done after the system asking, and a second message handled in
     /// the same run would see the world as it was before the first.
     fighter: Option<Entity>,
+    /// Their connection dropped with a match on, and their place in it is kept till then
+    /// (`HELD_FOR`): they're back in it, their fighter theirs again as it stands, if they
+    /// connect again by then. Whether they were in the arena playing when it dropped.
+    away_until: Option<Duration>,
+    was_playing: bool,
     /// How many room requests they may still make just now, and when that was last added to
     /// (`REQUESTS_A_SECOND`).
     requests_left: f32,
@@ -298,6 +320,23 @@ impl Lobby {
     /// Which map `room` plays on.
     pub(crate) fn map_id(&self, room: &InRoom) -> MapId {
         self.rooms.get(&room.key).map_or(MapId::default(), |r| r.map)
+    }
+
+    /// The guest known by `old` is known by `new` from here on, in their room too: a link that
+    /// dropped is stood in for while their place is held, and the link they come back on stands
+    /// in for that.
+    fn rekey(&mut self, old: Entity, new: Entity) {
+        let Some(guest) = self.guests.remove(&old) else { return };
+        if let Some(room) = guest.room.and_then(|key| self.rooms.get_mut(&key)) {
+            for member in room.members.iter_mut().filter(|member| **member == old) {
+                *member = new;
+            }
+            if room.leader == old {
+                room.leader = new;
+            }
+            room.changed = true;
+        }
+        self.guests.insert(new, guest);
     }
 
     /// Whether no one is connected (as a guest) at all.
@@ -690,6 +729,32 @@ fn greet(
             if lobby.guests.contains_key(&link) {
                 continue;
             }
+            // Back within the time their place in a match was held: who they were, in the room
+            // they were in, their fighter theirs again as it stands.
+            if let Some(place) = lobby.guests.iter().find(|(_, guest)| guest.away_until.is_some() && guest.peer == remote.0).map(|(place, _)| *place) {
+                lobby.rekey(place, link);
+                ctx.commands.entity(place).try_despawn();
+                let now = ctx.time.elapsed();
+                let guest = lobby.guests.get_mut(&link).expect("just put there");
+                guest.away_until = None;
+                guest.playing = guest.was_playing;
+                guest.active_at = now;
+                let (id, name, fighter, playing) = (guest.id, guest.name.clone(), guest.fighter, guest.playing);
+                if let Some(fighter) = fighter {
+                    let mut fighter = ctx.commands.entity(fighter);
+                    fighter.try_insert(ControlledBy { owner: link, lifetime: Lifetime::Persistent });
+                    if playing {
+                        fighter.try_remove::<crate::orders::Unmanned>();
+                    }
+                }
+                let nets = lobby.nets_of(link, None);
+                ctx.commands.entity(link).try_insert(nets);
+                info!(client = ?remote.0, guest = id, name, "guest back in their held place");
+                ctx.send(link, LobbyEvent::Welcome { guest_id: id, name });
+                ctx.send(link, LobbyEvent::RoomList(lobby.list()));
+                ctx.send(link, LobbyEvent::HighScores(lobby.scores.boards()));
+                continue;
+            }
             let taken = |name: &str| lobby.guests.values().any(|g| g.name == name);
             let name = match stored {
                 Some(name) if is_guest_name(&name) && !taken(&name) => name,
@@ -720,6 +785,8 @@ fn greet(
                 satchel: Satchel::default(),
                 ready: false,
                 fighter: None,
+                away_until: None,
+                was_playing: false,
                 requests_left: REQUESTS_AT_ONCE,
                 requests_at: ctx.time.elapsed(),
                 naming: None,
@@ -1672,6 +1739,29 @@ fn end_lingering(mut commands: Commands, timeline: Res<LocalTimeline>, mut lobby
 /// being a guest.
 fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>, mut ctx: Ctx) {
     let link = trigger.entity;
+    // In a match with others, their place is held a while (`HELD_FOR`) under a stand-in for the
+    // link that's gone: still a member, their fighter left standing where it was, taking no
+    // orders, struck and killed like any other (`Unmanned`), till they're back or the time is up
+    // (`give_up_held_places`). A run of one's own, or practice, ends with the connection.
+    let held = lobby.guests.get(&link).and_then(|guest| guest.room).and_then(|key| lobby.rooms.get(&key)).is_some_and(|room| room.started && !room.solo && !room.practice);
+    if held {
+        let place = ctx.commands.spawn(Name::from("A dropped player's place")).id();
+        let now = ctx.time.elapsed();
+        let guest = lobby.guests.get_mut(&link).expect("just found");
+        guest.away_until = Some(now + HELD_FOR);
+        guest.was_playing = std::mem::replace(&mut guest.playing, false);
+        if let Some(fighter) = guest.fighter {
+            ctx.commands.entity(fighter).try_insert((
+                ControlledBy { owner: place, lifetime: Lifetime::Persistent },
+                crate::orders::Unmanned,
+                PlayerInput::default(),
+                crate::orders::WalkOrders::default(),
+            ));
+        }
+        info!(guest = guest.id, name = guest.name, "connection dropped in a match: their place is held");
+        lobby.rekey(link, place);
+        return;
+    }
     leave(&mut lobby, &mut ctx, link);
     if let Some(guest) = lobby.guests.remove(&link) {
         info!(guest = guest.id, name = guest.name, "guest left");

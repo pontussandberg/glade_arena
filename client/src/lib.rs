@@ -236,6 +236,7 @@ impl Plugin for ClientNetPlugin {
             commands.trigger(Connect { entity: client.into_inner() });
         });
 
+        app.add_systems(Update, connect_again);
         app.add_observer(mark_controlled_player);
         app.configure_sets(Update, SendCommands.after(PlayerControls));
         app.init_resource::<WalkWhenOrdered>();
@@ -246,6 +247,40 @@ impl Plugin for ClientNetPlugin {
         app.init_resource::<WalkSchedule>();
         app.add_systems(Update, (forget_walk_on_attack, send_commands).chain().in_set(SendCommands));
         app.add_systems(Update, fake_latency.run_if(resource_changed::<FakeLatency>));
+    }
+}
+
+/// How often a client that was cut off tries the server again, and for how long: a little longer
+/// than the server keeps a dropped player's place in a match (`rooms::HELD_FOR` there), so a
+/// short loss of the connection costs a pause, not the match.
+const CONNECT_AGAIN_EVERY: Duration = Duration::from_secs(2);
+const CONNECT_AGAIN_FOR: Duration = Duration::from_secs(50);
+
+/// Cut off from a server we'd been connected to, we try it again every so often for a while. We
+/// come back as who we were (the same client id), and into our place if it was held. One we
+/// never reached isn't tried again: that's the page failing to start, said as such.
+fn connect_again(
+    time: Res<Time<Real>>,
+    client: Query<(Entity, Has<Connected>, Has<Connecting>), With<Client>>,
+    mut reached: Local<bool>,
+    mut lost_at: Local<Option<Duration>>,
+    mut next: Local<Duration>,
+    mut commands: Commands,
+) {
+    let Ok((client, connected, connecting)) = client.single() else { return };
+    let now = time.elapsed();
+    if connected {
+        (*reached, *lost_at) = (true, None);
+        return;
+    }
+    if !*reached || connecting {
+        return;
+    }
+    let lost = *lost_at.get_or_insert(now);
+    if now.saturating_sub(lost) <= CONNECT_AGAIN_FOR && now >= *next {
+        *next = now + CONNECT_AGAIN_EVERY;
+        info!("cut off from the server: connecting again");
+        commands.trigger(Connect { entity: client });
     }
 }
 
