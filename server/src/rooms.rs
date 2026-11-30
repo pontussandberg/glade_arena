@@ -653,7 +653,8 @@ impl Lobby {
         for member in &room.members {
             if let Some(guest) = self.guests.get_mut(member) {
                 guest.playing = false;
-                // (One whose place was held has it given up now: `give_up_held_places`.)
+                // (One whose place was held has it given up before this frame's requests are
+                // handled: `give_up_held_places`.)
                 guest.ready = false;
                 guest.fighter = None;
             }
@@ -1843,7 +1844,8 @@ fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>,
     // In a match with others, their place is held a while (`HELD_FOR`) under a stand-in for the
     // link that's gone: still a member, their fighter left standing where it was, taking no
     // orders, struck and killed like any other (`Unmanned`), till they're back, the time is up or
-    // the room is back in its lobby (`give_up_held_places`). A run of one's own, or practice, ends with the connection.
+    // the room is back in its lobby (`give_up_held_places`). A run of one's own, or practice,
+    // ends with the connection.
     let held = lobby.guests.get(&link).and_then(|guest| guest.room).filter(|key| lobby.rooms.get(key).is_some_and(|room| room.started && !room.solo && !room.practice && room.members.len() > 1));
     if let Some(key) = held {
         let place = ctx.commands.spawn(Name::from("A dropped player's place")).id();
