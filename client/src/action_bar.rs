@@ -117,12 +117,12 @@ fn spawn_icons(mut commands: Commands, me: Query<&ClassId, Added<Me>>, parts: Qu
 }
 
 /// The frenzy's icon (this entity), shown in a match with zombies, and its parts that change: the
-/// zombies killed, and the bar of what's left of the frenzy.
+/// kills our frenzy is built of, and the bar of its time left.
 #[derive(Component)]
 struct FrenzyIcon {
     kills: Entity,
     bar: Entity,
-    /// The stack (the zombies killed) again, in the tooltip.
+    /// The stack (the kills our frenzy is built of) again, in the tooltip.
     stack: Entity,
 }
 

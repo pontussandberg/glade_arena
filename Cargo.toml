@@ -34,6 +34,11 @@ debug = false
 [profile.release]
 overflow-checks = true
 
+# The browser build measured with `build-web.sh bench` inherits release: it keeps the browser
+# game's behavior (and speed) rather than the live server's.
+[profile.bench]
+overflow-checks = false
+
 [profile.wasm-release]
 inherits = "release"
 # Not the game in the browser: stopping there ends a player's game.

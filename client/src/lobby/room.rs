@@ -101,8 +101,9 @@ pub(super) fn show_room(
 /// Where the room stands, in one line: the match on (the wave fought); before it, the last result,
 /// then who's ready.
 fn status(view: &RoomView, my_id: u32, leading: bool) -> (String, Color) {
-    // The result before the match on: `started` stays set once the match or run ends (the room
-    // ends as its members leave), so a won match or a fallen run shows as what it is.
+    // The result before the match on: `started` stays set once a match is won or a run without a
+    // lobby falls (the room ends as its members leave), so either shows as what it is. A lobby's
+    // fallen run is cleared away after a while, back to readying up.
     if let Some(winner) = view.winner_name(my_id) {
         let won = if winner == "You" { "You won the last match".to_string() } else { format!("{winner} won the last match") };
         return (won, palette::TORCH_FLAME);
@@ -291,7 +292,8 @@ pub(super) fn show_status(
     let Ok((connected, disconnected)) = client.single() else { return };
     let text = match (connected, disconnected) {
         (true, _) => notice.0.clone().unwrap_or_default(),
-        (false, true) => "Can't reach the server. Reload to try again".to_string(),
+        // We'd reached it to be in a room, so it's tried again by itself for a while (`connect_again`).
+        (false, true) => "Cut off from the server: trying again. Reload if it doesn't come back".to_string(),
         (false, false) => "Connecting...".to_string(),
     };
     if status.0 != text {

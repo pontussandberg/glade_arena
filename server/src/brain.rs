@@ -63,38 +63,69 @@ pub(crate) struct Mob {
     still: (Vec2, u32),
 }
 
-/// How long a monster may stand without moving at all, out of reach of its prey, before
-/// it's taken for stuck: moved to the lair nearest its prey to come in again, and written up
-/// (`report_stuck`). A wave only ends when every monster is dead, and one stuck where the party
-/// can't get at it would hold it open for good. How little counts as not having moved.
+/// How long a monster may stand without moving at all, without fighting its prey, before
+/// it's taken for stuck: moved to the lair nearest its prey to come in again (on a map with no
+/// lairs, the start nearest it), and written up (`report_stuck`). A wave only ends when every
+/// monster is dead, and one stuck where the party can't get at it would hold it open for good.
+/// How little counts as not having moved: more than the crowd's nudges (`NUDGE`), so a stuck
+/// pile jostling in place still counts. How far a lair must be from where it stands to be moved
+/// to, so one stuck at its lair isn't put back there.
 const STUCK_TICKS: u32 = 20 * TICK_HZ as u32;
-const STUCK_MOVED: f32 = 0.05;
+const STUCK_MOVED: f32 = 0.5;
+const STUCK_LAIR_AWAY: f32 = 2.0;
 
 /// Where stuck monsters are written up, a line each, to be looked into: this is a failsafe for
-/// something gone wrong in how they find their way, and each one is a case of it.
+/// something gone wrong in how they find their way, and each one is a case of it. Past the most
+/// it's let grow to, the rest are only in the log, so a map that gets them stuck over and over
+/// can't fill the disk.
 const STUCK_REPORTS: &str = "reports/stuck-monsters.csv";
+const STUCK_REPORTS_MAX_BYTES: u64 = 1 << 20;
 
 /// A monster was found stuck: in the log, and a line in the reports file (written off the
-/// simulation's thread).
+/// simulation's thread, by one writer, in turn).
 fn report_stuck(map: arena_shared::map::MapId, class: ClassId, at: Vec2, prey: Vec2) {
+    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<String>> = std::sync::OnceLock::new();
     let name = &class.def().name;
-    warn!(?map, class = name, at = %at, prey = %prey, "a monster stood stuck: moved to a lair");
+    warn!(?map, class = name, at = %at, prey = %prey, "a monster stood stuck: moved away to come in again");
     let line = format!("{},{map:?},{name},{:.2},{:.2},{:.2},{:.2}\n", crate::highscores::today(), at.x, at.y, prey.x, prey.y);
-    std::thread::spawn(move || {
-        use std::io::Write as _;
-        let path = std::path::Path::new(STUCK_REPORTS);
-        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| {
-            let fresh = !path.exists();
-            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-            if fresh {
-                file.write_all(b"date,map,monster,x,y,prey_x,prey_y\n")?;
+    let writer = WRITER.get_or_init(|| {
+        let (writer, lines) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut full = false;
+            for line in lines {
+                match write_report(&line) {
+                    Ok(true) => {}
+                    Ok(false) if full => {}
+                    Ok(false) => {
+                        full = true;
+                        warn!(path = STUCK_REPORTS, "the stuck monsters' reports are full: the rest are only in the log");
+                    }
+                    Err(why) => warn!(%why, "the stuck monster couldn't be written up"),
+                }
             }
-            file.write_all(line.as_bytes())
         });
-        if let Err(why) = written {
-            warn!(%why, "the stuck monster couldn't be written up");
-        }
+        writer
     });
+    let _ = writer.send(line);
+}
+
+/// `line` added to the stuck monsters' reports (headed, if it's the first): whether there was room.
+fn write_report(line: &str) -> std::io::Result<bool> {
+    use std::io::Write as _;
+    let path = std::path::Path::new(STUCK_REPORTS);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let size = std::fs::metadata(path).ok().map(|meta| meta.len());
+    if size.is_some_and(|size| size >= STUCK_REPORTS_MAX_BYTES) {
+        return Ok(false);
+    }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    if size.is_none() {
+        file.write_all(b"date,map,monster,x,y,prey_x,prey_y\n")?;
+    }
+    file.write_all(line.as_bytes())?;
+    Ok(true)
 }
 
 impl Mob {
@@ -230,6 +261,8 @@ pub(super) fn think(
             .map(|(p, .., at)| (p.0, at.height))
             .min_by(|a, b| a.0.distance_squared(pos.0).total_cmp(&b.0.distance_squared(pos.0)));
         let Some((target, target_feet)) = target else {
+            // Nothing to go for: standing is waiting, not being stuck.
+            mob.still = (pos.0, now);
             input.move_to = None;
             continue;
         };
@@ -245,11 +278,16 @@ pub(super) fn think(
             None => def.attack.hit_span(false).map_or(1.0, |(_, far)| far) * 0.8,
         };
         // Stuck (`STUCK_TICKS`): to the lair nearest its prey, to come at it afresh from there.
-        if pos.0.distance(mob.still.0) > STUCK_MOVED {
+        // Standing in reach of prey it can see, and strike as high or low as it is, is fighting,
+        // not being stuck: the clock starts again. Under prey up on a roof, it isn't.
+        if pos.0.distance(mob.still.0) > STUCK_MOVED || (dist <= reach && sees && level) {
             mob.still = (pos.0, now);
-        } else if dist > reach
-            && now.saturating_sub(mob.still.1) >= STUCK_TICKS
-            && let Some(lair) = map.lairs.iter().copied().min_by(|a, b| a.distance_squared(target).total_cmp(&b.distance_squared(target)))
+        } else if now.saturating_sub(mob.still.1) >= STUCK_TICKS
+            && let Some(lair) = (if map.lairs.is_empty() { &map.spawn_points } else { &map.lairs })
+                .iter()
+                .copied()
+                .filter(|lair| lair.distance(pos.0) > STUCK_LAIR_AWAY)
+                .min_by(|a, b| a.distance_squared(target).total_cmp(&b.distance_squared(target)))
         {
             report_stuck(lobby.map_id(room), *class, pos.0, target);
             mob.still = (lair, now);
@@ -262,13 +300,10 @@ pub(super) fn think(
         // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
         let field = fields.0.get(&room.key).map(|(.., field)| field);
         let act = mob.pursuit.act(map, field, (pos.0, motion.height), (target, target_feet), now);
-        let climb = match act {
-            Act::Climb(to, feet) => Some((to, feet)),
-            _ => None,
-        };
-        let way = match act {
-            Act::Walk(dir) => dir,
-            _ => Vec2::ZERO,
+        let (way, climb) = match act {
+            Act::Walk(dir) => (dir, None),
+            Act::Climb(to, feet) => (Vec2::ZERO, Some((to, feet))),
+            Act::Idle => (Vec2::ZERO, None),
         };
         let walk_to = |input: &mut PlayerInput, _goal: Vec2| {
             input.move_to = None;
@@ -329,7 +364,8 @@ pub(super) fn think(
                 Trick::Lunge { slot, within } => {
                     let slot = AbilitySlot(*slot);
                     let ready = def.ability(slot).is_some_and(|a| now >= cooldowns.usable_at(slot, a));
-                    if ready && sees && dist > 2.0 && dist < *within {
+                    // Not off the face of what it's climbing.
+                    if ready && sees && climb.is_none() && dist > 2.0 && dist < *within {
                         // Through its prey, not just up to it.
                         input.order_cast(slot, to + to.normalize_or_zero() * 1.5);
                     }
@@ -363,13 +399,11 @@ pub(super) fn think(
                     fired = true;
                     deeds.0.push(Deed::Mend { room: *room, at: pos.0, radius: *radius, amount: *amount });
                 }
+                // A ring goes out every way, so it's held till there's prey it could reach and see
+                // (a fan is thrown at its prey already).
+                Trick::Ring { .. } if !(sees && def.attack.kind.shot().is_some_and(|shot| dist <= shot.edge_reach())) => {}
                 Trick::Ring { count, .. } | Trick::Fan { count, .. } => {
                     let Some(shot) = def.attack.kind.shot().filter(|_| *count > 0) else { continue };
-                    // A ring goes out every way, so it's held till there's prey it could reach and
-                    // see (a fan is thrown at its prey already).
-                    if matches!(trick, Trick::Ring { .. }) && !(sees && dist <= shot.edge_reach()) {
-                        continue;
-                    }
                     fired = true;
                     let (from, step) = match trick {
                         Trick::Fan { spread, .. } => (to.to_angle() - spread / 2.0, spread / count.saturating_sub(1).max(1) as f32),
@@ -394,7 +428,8 @@ pub(super) fn think(
                         }
                     }
                 }
-                Trick::Blink { within, distance, leaves, .. } if dist < *within => {
+                // Not while climbing: it would land with its feet held as high as the climb's.
+                Trick::Blink { within, distance, leaves, .. } if dist < *within && climb.is_none() => {
                     // As far away from its prey as there's open ground for: straight away first,
                     // then turning further round, the whole way if it must, then a shorter hop.
                     // Never through a wall, nor into somewhere it can't be got at.

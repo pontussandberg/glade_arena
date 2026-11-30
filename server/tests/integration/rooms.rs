@@ -237,6 +237,10 @@ fn practice_is_unlisted_and_fighters_step_out_to_the_lobby() {
     assert!(g.room(0).is_some(), "A left the room");
     assert_eq!(fighter_of_a(&mut g), fighter, "A's fighter isn't standing where A left it");
     let stood = player::<Pos>(&mut g.server, A).unwrap();
+    // Out, the client sends nothing (`send_commands`): one sent anyway is the server's to drop.
+    let world = g.clients[0].world_mut();
+    let mut sender = world.query_filtered::<&mut MessageSender<PlayerCommand>, With<Client>>();
+    sender.single_mut(world).expect("a client").send::<Reliable>(PlayerCommand::Walk(Vec2::X, 0));
     let end = Instant::now() + Duration::from_millis(600);
     while Instant::now() < end {
         edit_input(&mut g.clients[0], |input| input.walk = Vec2::X);
