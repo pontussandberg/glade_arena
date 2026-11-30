@@ -227,9 +227,9 @@ pub(super) fn liven_stage(time: Res<Time>, mut motes: Query<(&Mote, &mut Transfo
 }
 
 /// Keeps the camera on the fighter, swaying gently around its front; dragging (left or right
-/// button, anywhere but a button) turns it, and holding either holds the sway, so the camera
-/// stays where it's dragged, by the hand's own movement (`HandMotion`: gathered before the
-/// camera moves, on every screen). The haze closes in as it turns away from the map.
+/// button, anywhere but a button) turns it by the hand's own movement (`HandMotion`, gathered
+/// before the camera moves, on every screen), and holding either holds the sway, so the camera
+/// stays where it's dragged. The haze closes in as it turns away from the map.
 pub(super) fn turn_stage_camera(
     time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
