@@ -1253,19 +1253,24 @@ impl Map {
     }
 
     /// The walkable spot nearest `prey` that a walker at `from` can get to on foot: where it walks to
-    /// when there's no route to the prey itself (a roof, a walled-off yard), and climbs from. `None`
-    /// if it can't get anywhere.
+    /// when there's no route to the prey itself (a roof, a walled-off yard), and climbs from. One
+    /// with nothing over it, if there's any: under the roof its prey stands on there's no way up,
+    /// and the wall outside is climbed. `None` if it can't get anywhere.
     pub fn closest_on_foot(&self, from: Vec2, prey: Vec2) -> Option<Vec2> {
         let start = self.walk_start(from)?;
         let start_i = self.index(start)?;
         let mut seen = vec![false; self.tiles.len()];
         seen[start_i] = true;
         let mut queue = std::collections::VecDeque::from([start]);
-        let mut best: Option<(f32, IVec2)> = None;
+        let (mut best, mut best_open): (Option<(f32, IVec2)>, Option<(f32, IVec2)>) = (None, None);
+        let open_above = |t: IVec2| self.on_foot(self.stand(t), self.surface_at(self.stand(t), f32::INFINITY));
         while let Some(at) = queue.pop_front() {
             let d = Map::center(at).distance_squared(prey);
             if best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, at));
+            }
+            if best_open.is_none_or(|(bd, _)| d < bd) && open_above(at) {
+                best_open = Some((d, at));
             }
             for (next, _) in self.steps(at, true) {
                 if let Some(j) = self.index(next).filter(|&j| !seen[j]) {
@@ -1274,7 +1279,7 @@ impl Map {
                 }
             }
         }
-        best.map(|(_, t)| self.stand(t))
+        best_open.or(best).map(|(_, t)| self.stand(t))
     }
 
     /// How a walker steers toward `goal` on its way (a monster's `brain::steer`): straight at it on a
@@ -1510,14 +1515,22 @@ impl Pursuit {
             let to = prey - pos;
             let dist = to.length();
             let next = pos + to / dist.max(1e-6) * step.min(dist);
-            // Up the face of what's in its way (or, right under its prey, through what that
-            // stands on) till its feet clear it.
-            if (dist < step && feet < level) || map.climb_blocked(pos, next, feet) {
+            // In its way with its feet `feet` high: what `climb_blocked` finds, or something ahead
+            // that reaches up between its feet and where its prey stands (the roof the prey is on,
+            // come at from where its edge stands open: under it there's no way up).
+            let blocked = |feet: f32| map.surface_at(next, prey_floor + STEP_UP) > feet + STEP_UP || map.climb_blocked(pos, next, feet);
+            // Up the face of what's in its way till its feet clear it; or, as near its prey as it
+            // gets and still below it, straight up (bodies keep each other apart whatever their
+            // heights, so it never comes right under one).
+            if (dist <= PURSUIT_REACH && feet < level) || blocked(feet) {
                 return Act::Climb(pos, feet + step);
             }
-            // Over it, and down again no sooner than it's past it.
-            let down = map.floor_at(next, feet).max(feet - step);
-            Act::Climb(next, if map.climb_blocked(pos, next, down) { feet } else { down })
+            // Over it, and down again no sooner than it's past it; and never down while it's
+            // still below where its prey stands (what it has climbed, it keeps: shoved off the
+            // face it's on, it would otherwise lose a step for each it gained).
+            let floor = map.floor_at(next, feet);
+            let down = if feet <= level { feet.max(floor) } else { floor.max(feet - step) };
+            Act::Climb(next, if blocked(down) { feet } else { down })
         };
         if let Some(until) = self.climbing {
             if now < until {
