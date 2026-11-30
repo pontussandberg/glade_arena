@@ -88,11 +88,12 @@ impl Plugin for RoomsPlugin {
 }
 
 /// The most connections taken from one address at once, how long a connection may go without
-/// saying who it is (`Hello`) before it's dropped, and how many room requests a guest may make:
-/// so many a second, and so many at once after a quiet spell. The server holds only so many
-/// connections and one loop runs every room, so one machine isn't let take them all, or keep the
-/// loop busy making and closing rooms. (This machine's own address is let be: bots and tests
-/// come from it by the dozen.)
+/// saying who it is (`Hello`) before it's dropped, and how many room requests and class picks a
+/// guest may make: so many a second, and so many at once after a quiet spell. The server holds
+/// only so many connections and one loop runs every room, so one machine isn't let take them all,
+/// or keep the loop busy making and closing rooms or spawning fighters. (This machine's own
+/// address may hold any number of connections: bots and tests come from it by the dozen. Its
+/// guests' requests are limited like anyone's.)
 const MOST_FROM_AN_ADDRESS: usize = 6;
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 const REQUESTS_A_SECOND: f32 = 20.0;
@@ -101,11 +102,12 @@ const REQUESTS_AT_ONCE: f32 = 40.0;
 /// A connection from an address that already has `MOST_FROM_AN_ADDRESS` is closed again.
 fn keep_to_a_few_an_address(trigger: On<Add, Connected>, links: Query<(Entity, &PeerAddr), (With<ClientOf>, With<Connected>)>, mut commands: Commands) {
     let Ok((_, addr)) = links.get(trigger.entity) else { return };
-    let ip = addr.0.ip();
+    // An IPv4 client reaching a dual-stack socket shows up as an IPv4-mapped IPv6 address.
+    let ip = addr.0.ip().to_canonical();
     if ip.is_loopback() {
         return;
     }
-    let others = links.iter().filter(|(link, other)| *link != trigger.entity && other.0.ip() == ip).count();
+    let others = links.iter().filter(|(link, other)| *link != trigger.entity && other.0.ip().to_canonical() == ip).count();
     if others >= MOST_FROM_AN_ADDRESS {
         warn!(others, "too many connections from one address: this one is closed");
         commands.entity(trigger.entity).try_insert(lightyear::connection::client::Disconnecting);
@@ -214,13 +216,27 @@ struct Guest {
     /// removing one are commands, done after the system asking, and a second message handled in
     /// the same run would see the world as it was before the first.
     fighter: Option<Entity>,
-    /// How many room requests they may still make just now, and when that was last added to
-    /// (`REQUESTS_A_SECOND`).
+    /// How many room requests and class picks they may still make just now, and when that was
+    /// last added to (`REQUESTS_A_SECOND`).
     requests_left: f32,
     requests_at: Duration,
     /// The entry on the leaderboards they may still name: which run (its index there) and which
     /// of its fighters they are.
     naming: Option<(usize, usize)>,
+}
+
+impl Guest {
+    /// Whether they may make one more request (a room request or a class pick) now, counting it
+    /// if so.
+    fn take_request(&mut self, now: Duration) -> bool {
+        self.requests_left = (self.requests_left + now.saturating_sub(self.requests_at).as_secs_f32() * REQUESTS_A_SECOND).min(REQUESTS_AT_ONCE);
+        self.requests_at = now;
+        if self.requests_left < 1.0 {
+            return false;
+        }
+        self.requests_left -= 1.0;
+        true
+    }
 }
 
 struct Room {
@@ -741,12 +757,9 @@ fn handle_requests(
             let Some(guest) = lobby.guests.get_mut(&link) else { continue };
             guest.active_at = now;
             // No more than so many a second: one past that is dropped, unanswered.
-            guest.requests_left = (guest.requests_left + now.saturating_sub(guest.requests_at).as_secs_f32() * REQUESTS_A_SECOND).min(REQUESTS_AT_ONCE);
-            guest.requests_at = now;
-            if guest.requests_left < 1.0 {
+            if !guest.take_request(now) {
                 continue;
             }
-            guest.requests_left -= 1.0;
             if let Err(why) = handle(&mut lobby, &mut allocator, &mut ctx, link, request) {
                 ctx.send(link, LobbyEvent::Refused(why.into()));
             }
@@ -1503,6 +1516,10 @@ fn handle_class_choices(
             let Some(class) = class.pickable() else { continue };
             let Some(guest) = lobby.guests.get_mut(&link) else { continue };
             guest.active_at = now;
+            // Counted with their room requests: a pick can spawn a fighter.
+            if !guest.take_request(now) {
+                continue;
+            }
             let again = guest.class == Some(class);
             guest.class = Some(class);
             let (id, team, key, fielded) = (guest.peer, guest.team, guest.room, guest.fighter.is_some());
