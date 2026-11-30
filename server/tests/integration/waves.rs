@@ -907,8 +907,8 @@ fn unreadying_gives_the_shop_its_time_back() {
 /// waits for them, and runs from when they're in.
 #[test]
 fn the_first_shop_waits_for_a_fighter() {
-    let server = start_server(5905, |_| {});
-    let client = start_guest_with(1, 5905, "revenant", |client| {
+    let server = start_server(5911, |_| {});
+    let client = start_guest_with(1, 5911, "revenant", |client| {
         client.insert_resource(ChosenClass(None));
     });
     let mut p = Party { server, client };
