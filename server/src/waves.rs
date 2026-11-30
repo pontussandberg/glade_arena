@@ -344,9 +344,9 @@ fn scatter_chests(commands: &mut Commands, room: InRoom, map: &Map, party_at: &[
     spots.into_iter().take(count).map(|at| spawn_pickup(commands, room, at, PickupKind::Chest)).collect()
 }
 
-/// Everything a match puts in a room's arena that goes when the match does: fighters, monsters
-/// and dummies, and shots (not what lies on its map, nor the merchant: `Room::things`).
-type OfTheMatch<'w, 's> = Query<'w, 's, (Entity, &'static InRoom), Or<(With<PlayerId>, With<Projectile>)>>;
+/// Everything a match puts in a room's arena that goes when the match does: fighters, monsters,
+/// decoys and shots (not the merchant, nor what lies on its map: `Room::things`).
+type OfTheMatch<'w, 's> = Query<'w, 's, (Entity, &'static InRoom), (Or<(With<PlayerId>, With<Projectile>)>, Without<Shopkeeper>)>;
 
 type Party<'w, 's> = Query<'w, 's, (&'static ControlledBy, &'static InRoom, &'static Pos, &'static mut Health, &'static MaxHealth, Option<&'static mut Dead>), With<Satchel>>;
 /// What each player's fighter fights as, by its player's link.
@@ -370,13 +370,14 @@ pub(super) fn run_waves(
     }
     for (key, room) in lobby.runs() {
         let alive = alive.get(&key).copied().unwrap_or(0);
-        step_run(&mut commands, &mut lobby, &mut party, (&fielded, &of_the_match), now, room, alive);
+        step_run(&mut commands, &mut lobby, &mut party, &fielded, &of_the_match, now, room, alive);
         lobby.refresh_run(key, now);
     }
 }
 
 /// One tick of `room`'s run (`run_waves`), `alive` monsters about.
-fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, (fielded, of_the_match): (&Fielded, &OfTheMatch), now: u32, room: InRoom, alive: u32) {
+#[allow(clippy::too_many_arguments)]
+fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, fielded: &Fielded, of_the_match: &OfTheMatch, now: u32, room: InRoom, alive: u32) {
     let key = room.key;
     let map = lobby.map(&room);
     let members = lobby.party(key);
@@ -497,10 +498,8 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, (fiel
         }
         RunPhase::Over { .. } => {
             // Shown a while, then a lobby's run is cleared away and its members are back in it.
-            if now >= run.over_at + OVER_SHOWN_TICKS
-                && let Some(kept) = lobby.back_to_the_lobby(key)
-            {
-                for (thing, _) in of_the_match.iter().filter(|(thing, r)| **r == room && !kept.contains(thing)) {
+            if now >= run.over_at + OVER_SHOWN_TICKS && lobby.back_to_the_lobby(key) {
+                for (thing, _) in of_the_match.iter().filter(|(_, r)| **r == room) {
                     commands.entity(thing).try_despawn();
                 }
             }

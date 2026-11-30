@@ -995,3 +995,60 @@ fn a_run_left_under_way_makes_the_leaderboards() {
     }
     assert_eq!(boards(&p)[0].party[0].0, "Tester");
 }
+
+/// A lobby's lost run shows its end a while, then everyone is back in the lobby: the room not
+/// started, no run, no one ready, the fighters and monsters gone (the merchant stays). The
+/// leader starts again, into a fresh run with a fresh satchel.
+#[test]
+fn a_lobbys_lost_run_ends_back_in_the_lobby() {
+    let mut p = Party::new(5853, "javelinist", false);
+    p.ask(RoomRequest::Create { name: "Waves".into(), mode: Mode::Waves, map: MapId::Hold, password: None });
+    p.until(Duration::from_secs(5), "in the room", |p| p.room().is_some());
+    p.ask(RoomRequest::Ready(true));
+    p.until(Duration::from_secs(5), "ready in the lobby", |p| p.room().is_some_and(|r| r.members[0].ready));
+    p.ask(RoomRequest::Start);
+    p.until(Duration::from_secs(10), "in the arena with gold", |p| p.satchel().is_some_and(|s| s.gold > 0));
+    let fresh = p.satchel().unwrap();
+    p.to_the_shop();
+    p.ask(RoomRequest::Buy(Item::StormCoil));
+    p.until(Duration::from_secs(3), "bought", |p| p.satchel().is_some_and(|s| s.level(Item::StormCoil) == 1));
+    p.ask(RoomRequest::Ready(true));
+    p.until(Duration::from_secs(8), "the wave comes", |p| p.run().is_some_and(|r| r.phase == Phase::Fight));
+    // On its last breath, put by the first monster out: the first blow brings it down, and the
+    // run with it.
+    let mut met = false;
+    p.until(Duration::from_secs(90), "the run lost", |p| {
+        let world = p.server.world_mut();
+        let monster = world.query::<(&Team, &Pos)>().iter(world).find(|(team, _)| team.0 == ZOMBIES).map(|(_, pos)| pos.0);
+        for (id, mut health, mut pos) in world.query::<(&PlayerId, &mut Health, &mut Pos)>().iter_mut(world) {
+            if id.0 == peer(1) && health.0 > 1 {
+                health.0 = 1;
+            }
+            if id.0 == peer(1)
+                && !met
+                && let Some(monster) = monster
+            {
+                pos.0 = open_near(MapId::Hold, monster);
+                met = true;
+            }
+        }
+        p.run().is_some_and(|r| matches!(r.phase, Phase::Over { .. }))
+    });
+    assert!(p.room().unwrap().started, "the end is shown before the lobby");
+    p.until(Duration::from_secs(15), "back in the lobby", |p| p.room().is_some_and(|r| !r.started));
+    let room = p.room().unwrap();
+    assert!(room.run.is_none(), "the lost run is still the room's: {:?}", room.run);
+    assert!(!room.members[0].ready && !room.members[0].in_arena, "still ready or in the arena: {:?}", room.members[0]);
+    assert!(player::<Health>(&mut p.server, 1).is_none(), "our fighter is still in the arena");
+    let world = p.server.world_mut();
+    let fighters = world.query_filtered::<(), (With<PlayerId>, Without<Shopkeeper>)>().iter(world).count();
+    let shots = world.query_filtered::<(), With<Projectile>>().iter(world).count();
+    assert_eq!((fighters, shots), (0, 0), "fighters or shots left in the arena");
+    assert!(merchant_out(&mut p.server), "the merchant went with the match");
+    // Again: a new run from the first wave, with what a run starts with and nothing bought before.
+    p.ask(RoomRequest::Start);
+    p.until(Duration::from_secs(10), "in the arena again, with a fresh satchel", |p| p.room().is_some_and(|r| r.started) && p.satchel() == Some(fresh));
+    let run = p.run().expect("a run");
+    assert_eq!(run.wave, 1);
+    assert!(matches!(run.phase, Phase::Shop { .. }), "it opens with the shop: {:?}", run.phase);
+}
