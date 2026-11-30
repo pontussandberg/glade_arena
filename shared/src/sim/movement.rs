@@ -77,9 +77,10 @@ pub fn move_player(
 /// fills (`Stamina::step`). Not in the air, standing, dashing or held, where it would spend for
 /// nothing.
 ///
-/// A roll (`input.roll`, a press) starts from the ground if nothing holds it, it isn't dashing,
-/// its last roll is a while over (`Rolling::ready`) and its stamina pays for it
-/// (`Stamina::roll`); else the press is dropped. While it lasts the fighter is thrown that way
+/// A roll (`input.roll`, a press) starts from the ground if nothing holds it, it isn't dashing
+/// and its stamina pays for it (`Stamina::roll`); else the press is dropped. One pressed in the
+/// middle of another takes its place (the other way to turn back, the same way to go on): only
+/// the stamina says how many. While it lasts the fighter is thrown that way
 /// at its pace (`ROLL_SPEED` times its walk, slowed and hasted and bogged down as its walk is),
 /// whatever its keys ask: stepped as a walk is, so what stops a walk stops it and a ledge it
 /// goes off it falls from; and a jump out of it ends it there, taking its burst along. Over, it leaves the fighter going that
@@ -118,14 +119,13 @@ pub fn move_player_boosted(
     // Still going up, it's in the air, whatever it brushed the top of on the way.
     let grounded = feet <= map.floor_at(pos, feet) + 1e-3 && motion.rise <= 0.0;
     // A roll: held or dashing off, one under way is over; else its key starts one, from the
-    // ground, if the last is a while over and the stamina pays for it.
+    // ground, if the stamina pays for it (in place of one under way, if one is).
     if held || dashing.0.is_some() {
         if rolling.at(tick).is_some() {
             rolling.0 = None;
         }
     } else if let Some(dir) = input.roll.try_normalize()
         && grounded
-        && rolling.ready(tick)
         && stamina.roll(tick)
     {
         rolling.0 = Some(Roll { started_at: tick, dir });

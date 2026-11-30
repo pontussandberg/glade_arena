@@ -105,10 +105,9 @@ pub const SPRINT_RESERVE: f32 = 0.2;
 /// How many times as fast as it walks a fighter rolls, and for how long: together, how far.
 pub const ROLL_SPEED: f32 = 2.0;
 pub const ROLL_TICKS: u32 = 3 * TICK_HZ as u32 / 8;
-/// How much of the bar (a share of it) a roll costs: with less left there's no roll.
+/// How much of the bar (a share of it) a roll costs: with less left there's no roll. Nothing
+/// else holds the next roll back: one may start in the middle of another.
 pub const ROLL_COST: f32 = 0.25;
-/// How long after a roll is over before the next may start.
-pub const ROLL_LOCKOUT_TICKS: u32 = TICK_HZ as u32 / 4;
 // Hops (`sim::move_player`): speed above a walk (a roll's burst, a sprint's) is the ground's to
 // rub off, unless the fighter is off it again at once. Jumping costs no stamina.
 /// Taking off, how much of its speed above its walking pace a fighter keeps (a share of that

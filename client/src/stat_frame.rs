@@ -31,7 +31,7 @@ impl Plugin for StatFramePlugin {
 const WIDTH: f32 = 260.0;
 
 /// How thick the stamina bar under the health is (pixels).
-const STAMINA_HEIGHT: f32 = 4.0;
+const STAMINA_HEIGHT: f32 = 8.0;
 
 /// The bottom-left corner your stat frame sits in.
 #[derive(Component)]
@@ -112,6 +112,8 @@ pub fn spawn_frame(parent: &mut ChildSpawnerCommands, class: ClassId, style: Fra
                 parts.text = row.spawn(ui_text(def.max_hp.to_string(), 11.0, palette::ui::TEXT)).id();
             });
             if style == FrameStyle::Hud {
+                // Named, so it reads as a bar of something and not a rule across the frame.
+                frame.spawn(ui_text("STAMINA", 11.0, palette::ui::MUTED));
                 frame.spawn((Node { height: px(STAMINA_HEIGHT), ..default() }, BackgroundColor(palette::ui::MUTED.with_alpha(0.3)))).with_children(|track| {
                     parts.stamina = track.spawn((Node { width: percent(100.0), height: percent(100.0), ..default() }, BackgroundColor(ACCENT))).id();
                 });

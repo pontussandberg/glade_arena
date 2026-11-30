@@ -839,9 +839,8 @@ impl Roll {
     }
 }
 
-/// A fighter's latest roll, under way or over (kept till its next: the next may start only a
-/// while after it, `ROLL_LOCKOUT_TICKS`); none yet, or one cut short (held in place, dashing
-/// off). Server-authoritative, replicated and shown like `Dashing`; our own is predicted along
+/// A fighter's latest roll, under way or over (kept till its next); none yet, or one cut short
+/// (held in place, dashing off, jumped out of). Server-authoritative, replicated and shown like `Dashing`; our own is predicted along
 /// with our position (`render::glide`).
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
 pub struct Rolling(pub Option<Roll>);
@@ -850,12 +849,6 @@ impl Rolling {
     /// The roll under way at `tick`, if one is.
     pub fn at(&self, tick: u32) -> Option<Roll> {
         self.0.filter(|roll| roll.under_way(tick))
-    }
-
-    /// Whether a new roll may start at `tick`: the last one over, and a while since.
-    pub fn ready(&self, tick: u32) -> bool {
-        use crate::config::{ROLL_LOCKOUT_TICKS, ROLL_TICKS};
-        self.0.is_none_or(|roll| tick >= roll.started_at + ROLL_TICKS + ROLL_LOCKOUT_TICKS)
     }
 }
 

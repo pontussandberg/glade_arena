@@ -792,22 +792,25 @@ mod tests {
     }
 
     #[test]
-    fn rolls_wait_for_the_last_to_be_a_while_over_and_for_the_stamina() {
-        use crate::config::{ROLL_COST, ROLL_LOCKOUT_TICKS, ROLL_TICKS, STAMINA_REST_TICKS};
+    fn rolls_wait_for_nothing_but_the_stamina_and_one_takes_anothers_place() {
+        use crate::config::{ROLL_COST, ROLL_SPEED, ROLL_TICKS, STAMINA_REST_TICKS};
         let (class, from) = (fighter(), spawns()[0]);
         let way = open_way(from, 8.0);
-        // The key hammered every tick, to and fro: a roll each time one may start.
+        // The key hammered every tick, to and fro: a roll each tick, in the middle of the last,
+        // for as long as the bar pays.
         let run = sprint_ticks(class, from, 12 * TICK_HZ as u32, |tick| PlayerInput { roll: to_and_fro(way, tick), ..default() });
         let mut starts: Vec<u32> = run.iter().filter_map(|(.., rolling)| rolling.0.map(|roll| roll.started_at)).collect();
         starts.dedup();
-        let every = ROLL_TICKS + ROLL_LOCKOUT_TICKS;
         let afforded = (1.0 / ROLL_COST) as u32;
-        assert!(every < STAMINA_REST_TICKS, "the test takes it that nothing fills between rolls back to back");
-        let back_to_back: Vec<u32> = (0..afforded).map(|n| 1 + n * every).collect();
-        assert_eq!(starts[..afforded as usize], back_to_back[..], "rolls back to back start a roll and its lockout apart");
+        let back_to_back: Vec<u32> = (1..=afforded).collect();
+        assert_eq!(starts[..afforded as usize], back_to_back[..], "rolls back to back don't start a tick apart");
+        // One pressed the other way in the middle of a roll turns it back at once.
+        let turned = sprint_ticks(class, from, ROLL_TICKS, |tick| PlayerInput { roll: if tick == 1 { way } else if tick == 5 { -way } else { Vec2::ZERO }, ..default() });
+        let going = |tick: u32| turned[tick as usize - 1].1.along;
+        assert!(going(4).dot(way) > 0.0 && (going(5) + way * class.def().move_speed * ROLL_SPEED).length() < 1e-3, "not turned back at once: {} then {}", going(4), going(5));
         // The bar spent, none till a roll's worth is back.
         let next = starts[afforded as usize];
-        assert!(next > back_to_back[afforded as usize - 1] + ROLL_TICKS + STAMINA_REST_TICKS, "rolled on an empty bar at {next}");
+        assert!(next > back_to_back[afforded as usize - 1] + STAMINA_REST_TICKS, "rolled on an empty bar at {next}");
         let left = |tick: u32| run[tick as usize - 1].2.left;
         assert!(left(next - 1) >= ROLL_COST && left(next - 2) < ROLL_COST, "rolled at {next} on {} of the bar", left(next - 1));
         assert!(run.iter().all(|(_, _, stamina, ..)| stamina.left >= 0.0));
