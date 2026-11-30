@@ -62,12 +62,16 @@ pub(crate) struct Unmanned;
 pub(super) fn apply_commands(
     timeline: Res<LocalTimeline>,
     mut links: Query<&mut MessageReceiver<PlayerCommand>, With<ClientOf>>,
-    mut players: Query<(&ControlledBy, &mut PlayerInput, &mut WalkOrders), Without<Unmanned>>,
+    mut players: Query<(&ControlledBy, &mut PlayerInput, &mut WalkOrders, Has<Unmanned>)>,
 ) {
     let now = timeline.tick().0;
-    for (controlled_by, mut input, mut orders) in &mut players {
+    for (controlled_by, mut input, mut orders, unmanned) in &mut players {
         let Ok(mut receiver) = links.get_mut(controlled_by.owner) else { continue };
         for command in receiver.receive() {
+            // Read and dropped: what was still on its way as they stepped out isn't kept for later.
+            if unmanned {
+                continue;
+            }
             match command {
                 // A walk (or an attack click, Space, or the attack button's hold) for a tick to
                 // come waits for it (`take_due_orders`).

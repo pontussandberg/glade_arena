@@ -101,8 +101,9 @@ pub(super) fn show_room(
 /// Where the room stands, in one line: the match on (the wave fought); before it, the last result,
 /// then who's ready.
 fn status(view: &RoomView, my_id: u32, leading: bool) -> (String, Color) {
-    // The result before the match on: `started` stays set once the match or run ends (the room
-    // ends as its members leave), so a won match or a fallen run shows as what it is.
+    // The result before the match on: `started` stays set once a match is won or a run without a
+    // lobby falls (the room ends as its members leave), so either shows as what it is. A lobby's
+    // fallen run is cleared away after a while, back to readying up.
     if let Some(winner) = view.winner_name(my_id) {
         let won = if winner == "You" { "You won the last match".to_string() } else { format!("{winner} won the last match") };
         return (won, palette::TORCH_FLAME);
