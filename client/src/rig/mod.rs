@@ -715,9 +715,10 @@ fn pose_rigs(
         aimed.add(&fidget, 1.0);
         let walk = rig.walking * free;
         // As high as it is: on the ground where it stands, or up in a jump or a fall
-        // (`render::shown_height`).
+        // (`render::shown_height`), and knocked up, that far off it (`render::knocked_up`).
         let at = arena::to_gameplay(body.translation);
-        let height = map.as_ref().map_or(0.0, |map| crate::render::shown_height(map.map(), motion, predicted, at));
+        let height = map.as_ref().map_or(0.0, |map| crate::render::shown_height(map.map(), motion, predicted, at))
+            + chilled.map_or(0.0, |chilled| crate::render::knocked_up(chilled, now));
         let pose = |angles: &Angles| assemble(moves, angles, &aimed, facing.look, stride, walk, stretch * smear, blade, free);
         // A blade striking meets the ground where it is.
         let posed = match (&map, edged) {
@@ -729,10 +730,7 @@ fn pose_rigs(
         let flinch = squash.map_or(0.0, |s| (1.0 - (wall_clock - s.at) / SQUASH_SECONDS).clamp(0.0, 1.0).powi(2));
         let squashed = Vec3::new(1.0 + 0.12 * flinch, 1.0 - 0.16 * flinch, 1.0 + 0.12 * flinch);
         let placed = Transform {
-            // Knocked up, it's that far off what it stands on (`render::knocked_up`).
-            translation: body
-                .translation
-                .with_y((posed.body.translation.y + BREATH_RISE * (0.5 + 0.5 * breath) * breathing) * rig.size + height + chilled.map_or(0.0, |chilled| crate::render::knocked_up(chilled, now))),
+            translation: body.translation.with_y((posed.body.translation.y + BREATH_RISE * (0.5 + 0.5 * breath) * breathing) * rig.size + height),
             scale: posed.body.scale * rig.size * squashed,
             ..posed.body
         };
