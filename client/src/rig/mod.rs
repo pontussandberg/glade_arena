@@ -119,20 +119,24 @@ pub(crate) fn drawn_size(class: ClassId, elite: bool) -> f32 {
 
 /// How tall `figure` stands, from under its feet to the top of its head (hood, hat and all) or
 /// of whatever of its body reaches higher, at the figure's own scale (`Moves::scale`) and before
-/// a fighter's size (`drawn_size`): worked out once from its meshes, so what hangs over a
-/// fighter's head (its bars) clears it whichever figure it is.
+/// a fighter's size (`drawn_size`), so what hangs over a fighter's head (its bars) clears it
+/// whichever figure it is. Every figure's is worked out from its meshes the first time any is
+/// asked for, which `load_rigs` does as the game starts: asked every frame for every fighter
+/// with a bar, it only looks the height up.
 pub(crate) fn figure_top(figure: &str) -> f32 {
     use bevy::camera::primitives::MeshAabb;
-    thread_local! {
-        static TOPS: std::cell::RefCell<HashMap<String, f32>> = std::cell::RefCell::default();
-    }
-    TOPS.with_borrow_mut(|tops| {
-        *tops.entry(figure.to_string()).or_insert_with(|| {
-            let top = |mesh: &Mesh| mesh.compute_aabb().map_or(0.0, |aabb| aabb.center.y + aabb.half_extents.y);
-            let head = RIG_NECK.y + top(&arena::fighter_rig(figure).head);
-            head.max(top(&arena::fighter_mesh(figure))) * moves(figure).scale
-        })
-    })
+    static TOPS: std::sync::OnceLock<Vec<(&str, f32)>> = std::sync::OnceLock::new();
+    let tops = TOPS.get_or_init(|| {
+        let top = |mesh: &Mesh| mesh.compute_aabb().map_or(0.0, |aabb| aabb.center.y + aabb.half_extents.y);
+        arena::FIGHTER_LOOKS
+            .iter()
+            .map(|&figure| {
+                let head = RIG_NECK.y + top(&arena::fighter_rig(figure).head);
+                (figure, head.max(top(&arena::fighter_mesh(figure))) * moves(figure).scale)
+            })
+            .collect()
+    });
+    tops.iter().find(|(known, _)| *known == figure).unwrap_or_else(|| unreachable!("no figure {figure:?} (add it to FIGHTER_LOOKS)")).1
 }
 /// A weapon that grows to strike (a class with a `follow_up`: as it's drawn, and while that's
 /// armed): how much bigger it grows, how quickly it grows to stay armed (per second,
@@ -299,6 +303,8 @@ fn load_rigs(
             (c, handles)
         })
         .collect();
+    // Every figure's height, measured now and not at the first bar drawn over one.
+    figure_top(arena::FIGHTER_LOOKS[0]);
     commands.insert_resource(RigAssets { meshes: rigs, eye_glow: materials.add(arena::glow(arena::palette::SOUL, EYE_GLOW)) });
 }
 
@@ -916,7 +922,7 @@ mod figure_tests {
     /// its bars hang over is its own, worked out from its meshes.
     #[test]
     fn every_figure_has_a_top_over_its_neck() {
-        for figure in ["revenant", "javelinist", "frost_mage", "zombie"] {
+        for figure in crate::arena::FIGHTER_LOOKS {
             let (top, neck) = (super::figure_top(figure), super::RIG_NECK.y * super::moves(figure).scale);
             println!("{figure}: {top:.2} m to the top of its head, neck at {neck:.2}");
             assert!(top > neck + 0.1 && top < neck + 1.2, "{figure} stands {top} m tall with its neck at {neck}");

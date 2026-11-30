@@ -1,7 +1,7 @@
-//! Combat feedback: a health bar over every fighter (with a cast bar under it from when an attack
+//! Combat feedback: a health bar over every other fighter (with a cast bar under it from when an attack
 //! goes off until the next is ready, while `CAST_BAR_SHOWN`), the health lost lingering on the bar a moment before it drains (gold, longer, and
-//! with the bar popping on a crit), our own stamina under ours with what it just spent lingering
-//! the same way (both low on the screen instead while we see through our fighter's eyes), a
+//! with the bar popping on a crit), our own health bar low on the screen instead, our stamina
+//! along its top with what it just spent lingering the same way, a
 //! damage number when one takes damage (as big as the blow,
 //! thrown up and falling; a crit's bigger and golden), a green number when one is healed, and
 //! dead fighters disappearing until they respawn.
@@ -44,7 +44,7 @@ impl Plugin for FeedbackPlugin {
     }
 }
 
-/// Bar size in pixels, and how high above a fighter's feet it floats.
+/// A player's bar size in pixels.
 const BAR_SIZE: Vec2 = Vec2::new(96.0, 14.0);
 /// A monster's (a zombie's): shorter and thinner, so it never reads as a player's.
 const MONSTER_BAR_SIZE: Vec2 = Vec2::new(38.0, 5.0);
@@ -59,23 +59,18 @@ fn bar_size(class: ClassId, elite: bool) -> Vec2 {
         _ => MONSTER_BAR_SIZE,
     }
 }
-const BAR_HEIGHT: f32 = 2.3;
 /// The cast bar hangs right under the health bar, as wide and a bit thinner.
 const CAST_BAR_HEIGHT: f32 = 6.0;
 /// Whether the cast bar is drawn at all, under anyone's health bar: off for now.
 const CAST_BAR_SHOWN: bool = false;
-/// Our own stamina hangs between the two, as wide: its fill this share as thick as the health
-/// bar's fill (what's seen of each, inside its frame).
+/// Our own stamina lies along the top of our health bar, as wide: its fill this share as thick
+/// as the health bar's fill (what's seen of each, inside its frame).
 const STAMINA_BAR_SHARE: f32 = 0.25;
-/// Our own bars on the screen while we see through our fighter's eyes
-/// (`CameraMode::through_my_eyes`), where there's no head of ours to hang them over: the health
-/// bar's size (about as thick as the item bar it stands over; the stamina bar lies along its
-/// top), in pixels, and how far up from the bottom of the screen its foot is (clear of the item
-/// bar).
+/// Our own bars are on the screen, in every view, and nothing hangs over our own fighter's
+/// head: the health bar's size (about as thick as the item bar it stands over; the stamina bar
+/// lies along its top), in pixels, and how far up from the bottom of the screen its foot is
+/// (clear of the item bar).
 const HUD_BAR_SIZE: Vec2 = Vec2::new(340.0, 36.0);
-/// Whether our own bars hang over our fighter's head when we see it from behind, as everyone
-/// else's do over theirs; off, ours are on the screen in every view (being tried).
-const OWN_BARS_OVER_HEAD: bool = false;
 const HUD_BAR_BOTTOM: f32 = 166.0;
 /// Stamina spent at once, this much of the bar or more, is a chunk its trail holds for
 /// (`update_trail`): a roll's cost is, a sprint's step-by-step drain isn't.
@@ -191,6 +186,7 @@ impl StaminaTrail {
 /// `SIGHT_FRAMES` frames, each fighter on frames of its own, as a crowd's every bar is looked at.
 #[derive(Component, Default)]
 struct BarSight(Option<bool>);
+const SIGHT_FRAMES: u32 = 4;
 
 /// On a fighter with bars: how high over its feet its body is carried, evened out over a few
 /// steps (`BAR_STEADY_SECONDS`). Its bar hangs over that, not over the body itself, which a walk
@@ -198,7 +194,6 @@ struct BarSight(Option<bool>);
 #[derive(Component, Default)]
 struct BarLift(Option<f32>);
 const BAR_STEADY_SECONDS: f32 = 0.6;
-const SIGHT_FRAMES: u32 = 4;
 
 /// When this fighter last took a crit we showed a number for.
 #[derive(Component)]
@@ -262,11 +257,14 @@ fn tick_every(max_hp: i32, width: f32) -> i32 {
 /// How far over the top of a fighter's head its health bar's middle is (meters).
 const BAR_OVER_HEAD: f32 = 0.3;
 
-/// Where a fighter of `class`, drawn `size` big, has its health bar: a set way over the top of
-/// its head, as tall as its figure stands (`rig::figure_top`), from where it's put down.
-fn bar_over(body: &Transform, class: ClassId, size: f32) -> Vec3 {
-    body.translation + Vec3::Y * (crate::rig::figure_top(class.def().figure()) * size + BAR_OVER_HEAD)
+/// Where a fighter of `class`, drawn `size` big and put down at `at`, has its health bar: a set
+/// way over the top of its head, as tall as its figure stands (`rig::figure_top`).
+fn bar_over(at: Vec3, class: ClassId, size: f32) -> Vec3 {
+    at + Vec3::Y * (crate::rig::figure_top(class.def().figure()) * size + BAR_OVER_HEAD)
 }
+
+/// How high over where a fighter is put down a damage number starts (meters, at its size).
+const BAR_HEIGHT: f32 = 2.3;
 
 /// Where what's thrown up off a fighter's bar starts from (a damage number), in the world.
 fn bar_point(body: &Transform, size: f32) -> Vec3 {
@@ -338,8 +336,8 @@ impl AttackClock<'_> {
 
 /// A fighter's bars as `draw_bars` draws them: where the health bar's middle is on screen and how
 /// big it is (pixels), how much bigger it pops for a crit, how full it is and its trail, in what
-/// colors, its marks (every `per_tick` of `max_hp`), and how full the cast bar under it is while
-/// the attack recovers.
+/// colors, its marks (every `per_tick` of `max_hp`), how full the cast bar under it is while
+/// the attack recovers, and (ours) the stamina bar along its top.
 struct Bar {
     middle: Vec2,
     size: Vec2,
@@ -351,23 +349,21 @@ struct Bar {
     per_tick: i32,
     max_hp: i32,
     cast: Option<f32>,
-    /// Our stamina: ours alone has the bar.
+    /// Our stamina: our own bar alone has it.
     stamina: Option<StaminaBar>,
 }
 
-/// The stamina bar under a health bar: how full it is and its trail, in what color, and how
-/// thick the bar is (pixels).
+/// The stamina bar lying along a health bar's top: how full it is and its trail, in what color,
+/// and how thick the bar is (pixels).
 struct StaminaBar {
     left: f32,
     trail: f32,
     trail_color: LinearRgba,
     height: f32,
-    /// Lying along the health bar's top (ours on the screen), not hanging under it.
-    above: bool,
 }
 
-/// Where the middle of our own health bar is on a screen of `view` (pixels) while we see through
-/// our fighter's eyes: in the middle, the stamina bar under it clear of the action bar.
+/// Where the middle of our own health bar is on a screen of `view` (pixels): in the middle, its
+/// foot clear of the item bar (`HUD_BAR_BOTTOM`).
 fn hud_bar_middle(view: Vec2) -> Vec2 {
     Vec2::new(view.x / 2.0, view.y - HUD_BAR_BOTTOM - HUD_BAR_SIZE.y / 2.0)
 }
@@ -375,17 +371,15 @@ fn hud_bar_middle(view: Vec2) -> Vec2 {
 /// Every fighter's bars drawn over it, the nearest over the rest, just over `WorldUi` (so under
 /// the damage numbers) as flat rectangles (`Rects`), not UI nodes: a crowd's bars as nodes made
 /// Bevy go over every one of them every frame. None while a wall, a roof or a hill is between
-/// the camera and them (`Map::sight_meets`; ours always shows), nor while they're dead, nor
-/// outside the arena (`WorldUi` hidden). The cast bar goes by `AttackClock`. Our own, while we
-/// see through our fighter's eyes, are drawn low on the screen instead (`hud_bar_middle`), bigger,
-/// and over the rest: not over a head that isn't drawn, where looking up would find them.
+/// the camera and them (`Map::sight_meets`), nor while they're dead, nor outside the arena
+/// (`WorldUi` hidden). The cast bar goes by `AttackClock`. Our own aren't over our head: they're
+/// drawn low on the screen instead (`hud_bar_middle`), in every view, bigger, and over the rest.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn draw_bars(
     time: Res<Time>,
     frame: Res<bevy::diagnostic::FrameCount>,
     clock: AttackClock,
     map: Option<Res<crate::rooms::CurrentMap>>,
-    mode: Res<crate::camera::CameraMode>,
     camera: Single<(&Camera, &GlobalTransform), With<crate::camera::CameraRig>>,
     world_ui: Single<(Entity, &InheritedVisibility), With<WorldUi>>,
     mut fighters: Query<(
@@ -408,7 +402,6 @@ fn draw_bars(
     rects.over(world_ui);
     let now = time.elapsed_secs();
     let eye = camera_transform.translation();
-    let eyes = mode.through_my_eyes();
     shown.clear();
     for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut stamina_trail, mut sight, mut lift, motion), (stamina, predicted)) in &mut fighters {
         let trail = &mut trail.0;
@@ -421,7 +414,36 @@ fn draw_bars(
         if let Some(left) = stamina {
             update_trail(&mut stamina_trail.0, left, None, now, time.delta_secs(), STAMINA_CHUNK);
         }
-        let alive = health.is_none_or(Health::alive);
+        // Nothing to draw: and once there is again, its bar is in its place at once, looked
+        // at afresh.
+        if !health.is_none_or(Health::alive) || !world_ui_shown.get() {
+            (lift.0, sight.0) = (None, None);
+            continue;
+        }
+        let bar = |middle: Vec2, size: Vec2, pop: f32| Bar {
+            middle,
+            size,
+            pop,
+            health: health_fraction,
+            trail: trail.fraction,
+            // Ours in a color of its own, whoever else's goes by who they are to us.
+            fill_color: if is_me { HEALTH_INK.into() } else { relation.copied().unwrap_or(Relation::of(false, false)).color().into() },
+            trail_color: trail.color(now).into(),
+            per_tick: tick_every(max_hp, size.x),
+            max_hp,
+            // The attack timer, once the attack has gone off (the windup only shows in the
+            // fighter, and a cancelled one shows nothing): full as it goes off, draining from
+            // the right until the next attack may start.
+            cast: attack.swing.filter(|_| CAST_BAR_SHOWN && attack.released()).map(|swing| 1.0 - swing.cooldown_progress(clock.now(is_me), &class.def().attack)),
+            stamina: stamina.map(|left| StaminaBar { left, trail: stamina_trail.0.fraction, trail_color: stamina_trail.0.color(now).into(), height: stamina_bar_height(size) }),
+        };
+        // Ours on the screen, over the item bar, drawn last, over every other.
+        if is_me {
+            if let Some(middle) = camera.logical_viewport_size().map(hud_bar_middle) {
+                shown.push((0.0, bar(middle, HUD_BAR_SIZE, 1.0)));
+            }
+            continue;
+        }
         let height = crate::rig::drawn_size(*class, elite);
         // Over where its feet are, as high as its body is carried on the whole: a jump or a
         // fall takes the bar along at once, a step's bob doesn't.
@@ -431,54 +453,20 @@ fn draw_bars(
                 let carried = body.translation.y - feet;
                 let evened = lift.0.map_or(carried, |was| was + (carried - was) * (time.delta_secs() / BAR_STEADY_SECONDS).min(1.0));
                 lift.0 = Some(evened);
-                Transform::from_translation(body.translation.with_y(feet + evened))
+                body.translation.with_y(feet + evened)
             }
-            None => *body,
+            None => body.translation,
         };
-        let body = &steady;
-        let over = bar_over(body, *class, height);
-        let hidden = !is_me
-            && map.as_ref().is_some_and(|map| {
-                if sight.0.is_none() || frame.0.wrapping_add(fighter.index_u32()) % SIGHT_FRAMES == 0 {
-                    sight.0 = Some(map.map().sight_meets((to_gameplay(eye), eye.y), (to_gameplay(over), over.y)));
-                }
-                sight.0 == Some(true)
-            });
-        if !alive || !world_ui_shown.get() {
-            continue;
-        }
-        // The attack timer, once the attack has gone off (the windup only shows in the fighter,
-        // and a cancelled one shows nothing): full as it goes off, draining from the right until
-        // the next attack may start.
-        let cast = attack.swing.filter(|_| CAST_BAR_SHOWN && attack.released()).map(|swing| 1.0 - swing.cooldown_progress(clock.now(is_me), &class.def().attack));
-        let bar = |middle: Vec2, size: Vec2, pop: f32, stamina_bar: (f32, bool)| Bar {
-            middle,
-            size,
-            pop,
-            health: health_fraction,
-            trail: trail.fraction,
-            // Ours in a color of its own, whoever else's goes by who they are to us.
-            fill_color: if is_me { HEALTH_INK.into() } else { relation.copied().unwrap_or(Relation::of(is_me, false)).color().into() },
-            trail_color: trail.color(now).into(),
-            per_tick: tick_every(max_hp, size.x),
-            max_hp,
-            cast,
-            stamina: stamina.map(|left| StaminaBar { left, trail: stamina_trail.0.fraction, trail_color: stamina_trail.0.color(now).into(), height: stamina_bar.0, above: stamina_bar.1 }),
-        };
-        // Over its head: not ours through our own eyes, where there's no head of ours to hang
-        // it over (and looking up would find it).
-        if !(is_me && (eyes || !OWN_BARS_OVER_HEAD))
-            && !hidden
-            && let Ok(middle) = camera.world_to_viewport(camera_transform, over)
-        {
+        let over = bar_over(steady, *class, height);
+        let hidden = map.as_ref().is_some_and(|map| {
+            if sight.0.is_none() || frame.0.wrapping_add(fighter.index_u32()) % SIGHT_FRAMES == 0 {
+                sight.0 = Some(map.map().sight_meets((to_gameplay(eye), eye.y), (to_gameplay(over), over.y)));
+            }
+            sight.0 == Some(true)
+        });
+        if !hidden && let Ok(middle) = camera.world_to_viewport(camera_transform, over) {
             let pop = 1.0 + CRIT_BAR_POP * (1.0 - (now - trail.crit_at) / CRIT_BAR_POP_SECONDS).max(0.0).powi(2);
-            let size = bar_size(*class, elite);
-            shown.push((eye.distance(over), bar(middle, size, pop, (stamina_bar_height(size), false))));
-        }
-        // Ours through our own eyes: on the screen instead, over the item bar, drawn last, over
-        // every other.
-        if is_me && (eyes || !OWN_BARS_OVER_HEAD) && let Some(middle) = camera.logical_viewport_size().map(hud_bar_middle) {
-            shown.push((0.0, bar(middle, HUD_BAR_SIZE, 1.0, (stamina_bar_height(HUD_BAR_SIZE), true))));
+            shown.push((eye.distance(over), bar(middle, bar_size(*class, elite), pop)));
         }
     }
     shown.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -494,7 +482,7 @@ fn draw_bars(
 const HEALTH_INK: Color = Color::srgb(0.36, 0.78, 0.42);
 const STAMINA_INK: Color = Color::srgb(0.96, 0.80, 0.22);
 
-/// How thick the stamina bar by a health bar of `size` is, frame and all: its fill a share
+/// How thick the stamina bar along the top of a health bar of `size` is, frame and all: its fill a share
 /// (`STAMINA_BAR_SHARE`) of the health bar's fill, each a frame's two edges thinner than its bar.
 fn stamina_bar_height(size: Vec2) -> f32 {
     ((size.y - 2.0) * STAMINA_BAR_SHARE).round() + 2.0
@@ -551,23 +539,20 @@ fn draw_bar(rects: &mut Rects, bar: &Bar, inks: &BarInks, scale: f32) {
         let x = 1.0 + (width * hp as f32 / bar.max_hp as f32).round();
         rect(Vec2::new(x, 1.0), Vec2::new(x + 1.0, 1.0 + inside.y), inks.mark);
     }
-    // Our stamina right under it (or along its top), as wide: always there, so what's left is
-    // seen at a glance.
-    let mut under = bar.size.y;
+    // Our stamina along its top, as wide, sharing an edge of its frame: always there, so what's
+    // left is seen at a glance.
     if let Some(stamina) = &bar.stamina {
-        let top = Vec2::new(0.0, if stamina.above { 1.0 - stamina.height } else { under });
+        let top = Vec2::new(0.0, 1.0 - stamina.height);
         frame(&mut rect, top, top + Vec2::new(bar.size.x, stamina.height));
         let filled = |fraction: f32| top + Vec2::new(1.0 + (bar.size.x - 2.0) * fraction.clamp(0.0, 1.0), stamina.height - 1.0);
         // What was just spent behind what's left, as the health bar has what was just lost.
         rect(top + 1.0, filled(stamina.trail), stamina.trail_color);
         rect(top + 1.0, filled(stamina.left), inks.stamina);
-        if !stamina.above {
-            under += stamina.height - 1.0;
-        }
     }
-    // Hanging right under that, as wide; pale, so it never reads as a (colored) health bar.
+    // Hanging right under the health bar, as wide; pale, so it never reads as a (colored)
+    // health bar.
     if let Some(cast) = bar.cast {
-        let top = Vec2::new(0.0, under);
+        let top = Vec2::new(0.0, bar.size.y);
         frame(&mut rect, top, top + Vec2::new(bar.size.x, CAST_BAR_HEIGHT));
         rect(top + 1.0, top + Vec2::new(1.0 + (bar.size.x - 2.0) * cast.clamp(0.0, 1.0), CAST_BAR_HEIGHT - 1.0), inks.cast);
     }
