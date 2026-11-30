@@ -88,11 +88,12 @@ impl Plugin for RoomsPlugin {
 }
 
 /// The most connections taken from one address at once, how long a connection may go without
-/// saying who it is (`Hello`) before it's dropped, and how many room requests a guest may make:
-/// so many a second, and so many at once after a quiet spell. The server holds only so many
-/// connections and one loop runs every room, so one machine isn't let take them all, or keep the
-/// loop busy making and closing rooms. (This machine's own address is let be: bots and tests
-/// come from it by the dozen.)
+/// saying who it is (`Hello`) before it's dropped, and how many room requests and class picks a
+/// guest may make: so many a second, and so many at once after a quiet spell. The server holds
+/// only so many connections and one loop runs every room, so one machine isn't let take them all,
+/// or keep the loop busy making and closing rooms or spawning fighters. (This machine's own
+/// address may hold any number of connections: bots and tests come from it by the dozen. Its
+/// guests' requests are limited like anyone's.)
 const MOST_FROM_AN_ADDRESS: usize = 6;
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 const REQUESTS_A_SECOND: f32 = 20.0;
@@ -101,11 +102,12 @@ const REQUESTS_AT_ONCE: f32 = 40.0;
 /// A connection from an address that already has `MOST_FROM_AN_ADDRESS` is closed again.
 fn keep_to_a_few_an_address(trigger: On<Add, Connected>, links: Query<(Entity, &PeerAddr), (With<ClientOf>, With<Connected>)>, mut commands: Commands) {
     let Ok((_, addr)) = links.get(trigger.entity) else { return };
-    let ip = addr.0.ip();
+    // An IPv4 client reaching a dual-stack socket shows up as an IPv4-mapped IPv6 address.
+    let ip = addr.0.ip().to_canonical();
     if ip.is_loopback() {
         return;
     }
-    let others = links.iter().filter(|(link, other)| *link != trigger.entity && other.0.ip() == ip).count();
+    let others = links.iter().filter(|(link, other)| *link != trigger.entity && other.0.ip().to_canonical() == ip).count();
     if others >= MOST_FROM_AN_ADDRESS {
         warn!(others, "too many connections from one address: this one is closed");
         commands.entity(trigger.entity).try_insert(lightyear::connection::client::Disconnecting);
@@ -214,13 +216,27 @@ struct Guest {
     /// removing one are commands, done after the system asking, and a second message handled in
     /// the same run would see the world as it was before the first.
     fighter: Option<Entity>,
-    /// How many room requests they may still make just now, and when that was last added to
-    /// (`REQUESTS_A_SECOND`).
+    /// How many room requests and class picks they may still make just now, and when that was
+    /// last added to (`REQUESTS_A_SECOND`).
     requests_left: f32,
     requests_at: Duration,
     /// The entry on the leaderboards they may still name: which run (its index there) and which
     /// of its fighters they are.
     naming: Option<(usize, usize)>,
+}
+
+impl Guest {
+    /// Whether they may make one more request (a room request or a class pick) now, counting it
+    /// if so.
+    fn take_request(&mut self, now: Duration) -> bool {
+        self.requests_left = (self.requests_left + now.saturating_sub(self.requests_at).as_secs_f32() * REQUESTS_A_SECOND).min(REQUESTS_AT_ONCE);
+        self.requests_at = now;
+        if self.requests_left < 1.0 {
+            return false;
+        }
+        self.requests_left -= 1.0;
+        true
+    }
 }
 
 struct Room {
@@ -249,9 +265,10 @@ struct Room {
     things: Vec<Entity>,
     /// Target dummies, in the order they were placed (practice only).
     dummies: Vec<Entity>,
-    /// Zombies asked for this tick (which, how many): they're spawned by commands, so not yet in
-    /// the world to be counted against `MAX_ROOM_MONSTERS` by the next request the same tick.
-    placing: (u32, usize),
+    /// Zombies asked for this frame (when, how many): spawned by commands, they're not in the
+    /// world to be counted against `MAX_ROOM_MONSTERS` till the next frame. By the frame, not the
+    /// tick: requests are handled every frame, several to a tick.
+    placing: (Duration, usize),
     /// Kills that win its match; `None`: it never ends (practice, quick join).
     goal: Option<u32>,
     /// Each team's kills (`TEAMS` order), in teams.
@@ -438,9 +455,10 @@ impl Lobby {
         self.rooms.get(&key).is_some_and(|room| room.hunting() || room.live_run().is_some() || room.practice)
     }
 
-    /// The rooms with a run on.
+    /// The rooms with a run on, or a lost one still shown (a lobby's is cleared away after a while:
+    /// `back_to_the_lobby`).
     pub(crate) fn runs(&self) -> Vec<(RoomKey, InRoom)> {
-        self.rooms.iter().filter(|(_, room)| room.live_run().is_some()).map(|(key, room)| (*key, room.in_room(*key))).collect()
+        self.rooms.iter().filter(|(_, room)| room.started && room.run.is_some()).map(|(key, room)| (*key, room.in_room(*key))).collect()
     }
 
     /// Room `key`'s run (or its last), whether it's on or not.
@@ -514,25 +532,25 @@ impl Lobby {
     }
 
     /// Room `key`'s lost run has been shown long enough: if it's a lobby's, the match is over and
-    /// everyone is back in the lobby as before its start, to ready up and go again (their
-    /// fighters gone: who's left to remove, and what of the room's own to keep, are handed
-    /// back). A solo run's or a quick-joined room's end shows until each leaves, as it did.
-    pub(crate) fn back_to_the_lobby(&mut self, key: RoomKey) -> Option<Vec<Entity>> {
-        let room = self.rooms.get_mut(&key).filter(|room| room.lobbied && room.started)?;
+    /// everyone is back in the lobby as before its start, to ready up and go again, and whether
+    /// it was (the caller clears the match's fighters and shots away). A solo run's or a
+    /// quick-joined room's end shows until each leaves, as it did.
+    pub(crate) fn back_to_the_lobby(&mut self, key: RoomKey) -> bool {
+        let Some(room) = self.rooms.get_mut(&key).filter(|room| room.lobbied && room.started) else { return false };
         room.started = false;
         room.run = None;
         room.shown_run = None;
         room.changed = true;
         self.list_changed = true;
         info!(room = key.0, "the run is over: back in the lobby");
-        for member in room.members.clone() {
-            if let Some(guest) = self.guests.get_mut(&member) {
+        for member in &room.members {
+            if let Some(guest) = self.guests.get_mut(member) {
                 guest.playing = false;
                 guest.ready = false;
                 guest.fighter = None;
             }
         }
-        Some(self.rooms[&key].things.clone())
+        true
     }
 
     /// Room `key`'s run is lost: onto the leaderboards; its end shows a while, then a lobby's
@@ -574,9 +592,8 @@ impl Lobby {
         }
     }
 
-    /// `killer` killed a zombie in room `key`: counted if they're a member. How many they had
-    /// killed before it.
-    pub(crate) fn count_zombie_kill(&mut self, key: RoomKey, killer: PeerId) -> Option<u32> {
+    /// `killer` killed a zombie in room `key`: counted if they're a member (`None` if not).
+    pub(crate) fn count_zombie_kill(&mut self, key: RoomKey, killer: PeerId) -> Option<()> {
         let room = self.rooms.get_mut(&key)?;
         let link = room.members.iter().copied().find(|link| self.guests.get(link).is_some_and(|g| g.peer == killer))?;
         let pvp = !room.mode.pve();
@@ -591,7 +608,7 @@ impl Lobby {
         if pvp {
             guest.satchel.gold += arena_shared::items::PVP_ZOMBIE_GOLD;
         }
-        Some(guest.zombie_kills - 1)
+        Some(())
     }
 
     /// `killer` killed `victim` in room `key`, at `now`: it counts toward the match if both are
@@ -745,12 +762,9 @@ fn handle_requests(
             let Some(guest) = lobby.guests.get_mut(&link) else { continue };
             guest.active_at = now;
             // No more than so many a second: one past that is dropped, unanswered.
-            guest.requests_left = (guest.requests_left + now.saturating_sub(guest.requests_at).as_secs_f32() * REQUESTS_A_SECOND).min(REQUESTS_AT_ONCE);
-            guest.requests_at = now;
-            if guest.requests_left < 1.0 {
+            if !guest.take_request(now) {
                 continue;
             }
-            guest.requests_left -= 1.0;
             if let Err(why) = handle(&mut lobby, &mut allocator, &mut ctx, link, request) {
                 ctx.send(link, LobbyEvent::Refused(why.into()));
             }
@@ -1056,9 +1070,10 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             let open = places.into_iter().map(|k| at + side * k.x as f32 + back * k.y as f32).filter(|spot| {
                 map.walkable_at(*spot) && map.line_walkable(at, *spot) && there.iter().all(|other| other.distance(*spot) >= ZOMBIE_SPACING)
             });
-            // No more than a room holds, counting those asked for earlier this tick.
-            let standing = ctx.zombies.iter().filter(|(_, r, _)| r.key == key).count();
-            let now = ctx.now();
+            // No more than a room holds, counting those asked for earlier this frame (not the
+            // dead, lying a moment before they're gone).
+            let standing = ctx.zombies.iter().filter(|(_, r, dead)| r.key == key && !dead).count();
+            let now = ctx.time.elapsed();
             let room = lobby.rooms.get_mut(&key).expect("in it");
             if room.placing.0 != now {
                 room.placing = (now, 0);
@@ -1283,7 +1298,7 @@ fn create(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, leade
         members: Vec::new(),
         things,
         dummies: Vec::new(),
-        placing: (0, 0),
+        placing: (Duration::ZERO, 0),
         goal: None,
         team_kills: [0; 2],
         winner: None,
@@ -1342,17 +1357,18 @@ fn mode_team(mode: Mode, n: usize) -> u8 {
     }
 }
 
-/// Whether `link` may trade now: in a run, their fighter on its feet by the shopkeeper. What it
-/// fights as.
+/// Whether `link` may trade now: in a run, in the arena, their fighter on its feet by the
+/// shopkeeper. What it fights as.
 fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result<ClassId, &'static str> {
     let room = &lobby.rooms[&key];
     if !room.practice && !(room.started && if room.mode.pve() { room.live_run().is_some() } else { room.hunting() }) {
         return Err("The shop is open while a match is on");
     }
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
-    let (pos, class) = ctx.fighter_of(lobby.fighter(link)).ok_or("You're not in the arena")?;
+    // Not from the lobby, with their fighter left standing by the merchant.
+    let (pos, class) = ctx.fighter_of(lobby.fighter(link)).filter(|_| lobby.playing(link)).ok_or("You're not in the arena")?;
     if ctx.fallen(lobby.fighter(link)) {
-        return Err("You can't trade while you're down");
+        return Err("You can't trade while you're out of the fight");
     }
     if pos.distance(shop) > SHOP_RADIUS + 0.5 {
         return Err("Walk up to the merchant to trade");
@@ -1505,6 +1521,10 @@ fn handle_class_choices(
             let Some(class) = class.pickable() else { continue };
             let Some(guest) = lobby.guests.get_mut(&link) else { continue };
             guest.active_at = now;
+            // Counted with their room requests: a pick can spawn a fighter.
+            if !guest.take_request(now) {
+                continue;
+            }
             let again = guest.class == Some(class);
             guest.class = Some(class);
             let (id, team, key, fielded) = (guest.peer, guest.team, guest.room, guest.fighter.is_some());
@@ -1615,10 +1635,17 @@ fn send_updates(mut lobby: ResMut<Lobby>, mut list_sent_at: Local<Option<Duratio
 }
 
 impl Lobby {
-    /// Who in room `key` is fighting: their guest ids, names and classes.
-    pub(crate) fn roster(&self, key: RoomKey) -> Vec<(u32, String, ClassId)> {
+    /// Who in room `key` is fighting: their guest ids, names and classes. One with a fighter in
+    /// the field counts as what that fighter is (`fielded`, by link), not a class picked since;
+    /// so does one out in the lobby with their fighter left standing, which fights the wave all
+    /// the same.
+    pub(crate) fn roster(&self, key: RoomKey, fielded: impl Fn(Entity) -> Option<ClassId>) -> Vec<(u32, String, ClassId)> {
         let Some(room) = self.rooms.get(&key) else { return Vec::new() };
-        room.members.iter().filter_map(|link| self.guests.get(link)).filter(|g| g.playing).filter_map(|g| Some((g.id, g.name.clone(), g.class?))).collect()
+        room.members
+            .iter()
+            .filter_map(|link| Some((*link, self.guests.get(link)?)))
+            .filter_map(|(link, g)| Some((g.id, g.name.clone(), fielded(link).or(g.class.filter(|_| g.playing))?)))
+            .collect()
     }
 
     /// A run went onto the leaderboards (`Room::score_run`): everyone sees them again, and each

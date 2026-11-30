@@ -174,11 +174,13 @@ pub enum Trick {
         #[serde(default = "plague")]
         color: FxColor,
     },
-    /// Every `every_ticks`, `count` of `class` rise around it, while it has fewer than `max` up.
+    /// Every `every_ticks`, `count` of `class` rise around it, while it has fewer than `max` up;
+    /// held till its prey is near and in sight.
     Summon { class: String, count: u32, every_ticks: u32, max: u32 },
     /// Every `every_ticks`, monsters within `radius` (itself too) heal `amount`.
     Mend { radius: f32, amount: i32, every_ticks: u32 },
-    /// Every `every_ticks`, fires its attack's shot `count` times, all round it.
+    /// Every `every_ticks`, fires its attack's shot `count` times, all round it; held till its prey
+    /// is in sight and in reach of the shot.
     Ring { count: u32, every_ticks: u32 },
     /// Every `every_ticks`, fires its attack's shot `count` times, fanned `spread` (radians) at its prey.
     Fan { count: u32, spread: f32, every_ticks: u32 },
