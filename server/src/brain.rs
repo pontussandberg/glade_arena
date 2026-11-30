@@ -63,7 +63,7 @@ pub(crate) struct Mob {
     still: (Vec2, u32),
 }
 
-/// How long a monster in a run may stand without moving at all, out of reach of its prey, before
+/// How long a monster may stand without moving at all, out of reach of its prey, before
 /// it's taken for stuck: moved to the lair nearest its prey to come in again, and written up
 /// (`report_stuck`). A wave only ends when every monster is dead, and one stuck where the party
 /// can't get at it would hold it open for good. How little counts as not having moved.
@@ -244,7 +244,6 @@ pub(super) fn think(
             mob.still = (pos.0, now);
         } else if dist > reach
             && now.saturating_sub(mob.still.1) >= STUCK_TICKS
-            && lobby.run_on(room.key)
             && let Some(lair) = map.lairs.iter().copied().min_by(|a, b| a.distance_squared(target).total_cmp(&b.distance_squared(target)))
         {
             report_stuck(lobby.map_id(room), *class, pos.0, target);
