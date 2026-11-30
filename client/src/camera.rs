@@ -559,7 +559,8 @@ fn follow_camera(
             let mid = (clear + blocked) / 2.0;
             if hidden(mid) { blocked = mid } else { clear = mid }
         }
-        distance = (clear - WALL_MARGIN).max(CRAMPED_DISTANCE);
+        // Never past where it's clear: a wall nearer than the cramped distance holds it nearer.
+        distance = (clear - WALL_MARGIN).max(CRAMPED_DISTANCE.min(clear / 2.0));
     }
     // Nor into the ground: back from where it looks, the first step down into a hillside stops
     // it short.
