@@ -285,25 +285,28 @@ pub(crate) fn ground_under(map: &arena_shared::map::Map, motion: Option<&Motion>
     map.surface_under(p, shown_height(map, motion, predicted, p) + 1e-3)
 }
 
-/// Knocked up (`Chilled::lifted`): off the ground, up and back down over the knock-up, on the
-/// timeline it's shown on; set down again once it's over. (The rig places the figure's body
-/// over this: `rig::pose_rigs`.)
+/// How far off what it stands on a knock-up has a fighter at `now` (`Chilled::lifted`): up and
+/// back down over the knock-up, none before it or once it's over.
+pub(crate) fn knocked_up(chilled: &Chilled, now: TickTime) -> f32 {
+    let span = chilled.lifted;
+    if !span.covers(now) {
+        return 0.0;
+    }
+    let ticks = (span.until - span.from).max(1) as f32;
+    let t = ticks_since(now, span.from) / ticks;
+    LIFT_HEIGHT * (ticks / FULL_LIFT_TICKS).min(1.0) * 4.0 * t * (1.0 - t)
+}
+
+/// Knocked up (`knocked_up`): off the ground on the timeline it's shown on; set down again once
+/// it's over. (A fighter with a rig is put there by its pose, which takes the knock-up along:
+/// `rig::pose_rigs`.)
 pub(super) fn lift_fighters(
     clock: crate::feedback::AttackClock,
     map: Res<crate::rooms::CurrentMap>,
     mut q: Query<(&Chilled, Option<&Motion>, Option<&PredictedWalk>, &mut Transform, Has<crate::Me>)>,
 ) {
     for (chilled, motion, predicted, mut transform, me) in &mut q {
-        let now = clock.now(me);
-        let span = chilled.lifted;
-        let lifted = if span.covers(now) {
-            let ticks = (span.until - span.from).max(1) as f32;
-            let t = ticks_since(now, span.from) / ticks;
-            LIFT_HEIGHT * (ticks / FULL_LIFT_TICKS).min(1.0) * 4.0 * t * (1.0 - t)
-        } else {
-            0.0
-        };
-        let y = shown_height(map.map(), motion, predicted, to_gameplay(transform.translation)) + lifted;
+        let y = shown_height(map.map(), motion, predicted, to_gameplay(transform.translation)) + knocked_up(chilled, clock.now(me));
         if transform.translation.y != y {
             transform.translation.y = y;
         }
@@ -321,3 +324,21 @@ pub(super) fn sync_transforms(
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A knock-up has a fighter off what it stands on only while it lasts: up to its highest
+    /// halfway through, down again at its end, and not at all before or after.
+    #[test]
+    fn a_knock_up_lifts_only_while_it_lasts_and_most_halfway() {
+        let chilled = Chilled { lifted: Span { from: 100, until: 100 + FULL_LIFT_TICKS as u32 }, ..default() };
+        let at = |tick: f64| knocked_up(&chilled, tick);
+        let (start, end) = (100.0, 100.0 + FULL_LIFT_TICKS as f64);
+        assert_eq!((at(start - 1.0), at(end), at(end + 5.0)), (0.0, 0.0, 0.0));
+        assert!((at((start + end) / 2.0) - LIFT_HEIGHT).abs() < 1e-4, "not at its highest halfway: {}", at((start + end) / 2.0));
+        assert!(at(start + 2.0) > 0.0 && at(start + 2.0) < at(start + 6.0), "not rising as it starts");
+        assert_eq!(knocked_up(&Chilled::default(), 50.0), 0.0, "lifted with no knock-up");
+    }
+}

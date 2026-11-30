@@ -729,7 +729,10 @@ fn pose_rigs(
         let flinch = squash.map_or(0.0, |s| (1.0 - (wall_clock - s.at) / SQUASH_SECONDS).clamp(0.0, 1.0).powi(2));
         let squashed = Vec3::new(1.0 + 0.12 * flinch, 1.0 - 0.16 * flinch, 1.0 + 0.12 * flinch);
         let placed = Transform {
-            translation: body.translation.with_y((posed.body.translation.y + BREATH_RISE * (0.5 + 0.5 * breath) * breathing) * rig.size + height),
+            // Knocked up, it's that far off what it stands on (`render::knocked_up`).
+            translation: body
+                .translation
+                .with_y((posed.body.translation.y + BREATH_RISE * (0.5 + 0.5 * breath) * breathing) * rig.size + height + chilled.map_or(0.0, |chilled| crate::render::knocked_up(chilled, now))),
             scale: posed.body.scale * rig.size * squashed,
             ..posed.body
         };

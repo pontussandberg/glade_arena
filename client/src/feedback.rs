@@ -391,7 +391,7 @@ fn draw_bars(
         &AttackState,
         Has<Me>,
         (Option<&MaxHealth>, Has<Elite>, Option<&Relation>),
-        (&mut HealthTrail, &mut StaminaTrail, &mut BarSight, &mut BarLift, Option<&Motion>),
+        (&mut HealthTrail, &mut StaminaTrail, &mut BarSight, &mut BarLift, Option<&Motion>, Option<&Chilled>),
         (Option<&arena_shared::protocol::Stamina>, Option<&crate::render::PredictedWalk>),
     )>,
     mut rects: ResMut<Rects>,
@@ -403,7 +403,7 @@ fn draw_bars(
     let now = time.elapsed_secs();
     let eye = camera_transform.translation();
     shown.clear();
-    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut stamina_trail, mut sight, mut lift, motion), (stamina, predicted)) in &mut fighters {
+    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut stamina_trail, mut sight, mut lift, motion, chilled), (stamina, predicted)) in &mut fighters {
         let trail = &mut trail.0;
         let max_hp = max.map_or(class.def().max_hp, |m| m.0);
         let health_fraction = health.map_or(1.0, |h| h.0 as f32 / max_hp as f32);
@@ -447,7 +447,9 @@ fn draw_bars(
         let height = crate::rig::drawn_size(*class, elite);
         // Over where its feet are, as high as its body is carried on the whole: a jump or a
         // fall takes the bar along at once, a step's bob doesn't.
-        let feet = map.as_ref().map(|map| crate::render::shown_height(map.map(), motion, predicted, to_gameplay(body.translation)));
+        // (A knock-up takes it along at once too: it's part of where the feet are.)
+        let knocked_up = chilled.map_or(0.0, |chilled| crate::render::knocked_up(chilled, clock.now(is_me)));
+        let feet = map.as_ref().map(|map| crate::render::shown_height(map.map(), motion, predicted, to_gameplay(body.translation)) + knocked_up);
         let steady = match feet {
             Some(feet) => {
                 let carried = body.translation.y - feet;
