@@ -187,6 +187,13 @@ impl StaminaTrail {
 /// `SIGHT_FRAMES` frames, each fighter on frames of its own, as a crowd's every bar is looked at.
 #[derive(Component, Default)]
 struct BarSight(Option<bool>);
+
+/// On a fighter with bars: how high over its feet its body is carried, evened out over a few
+/// steps (`BAR_STEADY_SECONDS`). Its bar hangs over that, not over the body itself, which a walk
+/// bobs up and down with every step (and the bar with it, before).
+#[derive(Component, Default)]
+struct BarLift(Option<f32>);
+const BAR_STEADY_SECONDS: f32 = 0.6;
 const SIGHT_FRAMES: u32 = 4;
 
 /// When this fighter last took a crit we showed a number for.
@@ -235,7 +242,7 @@ fn spawn_world_ui(mut commands: Commands) {
 /// Each fighter gets its bars once it has a body. The shopkeeper has none: no one can hurt them.
 fn add_bars(mut commands: Commands, new: Query<Entity, (With<PlayerId>, Added<Mesh3d>, Without<Shopkeeper>)>) {
     for fighter in &new {
-        commands.entity(fighter).insert((HealthTrail(Trail::FULL), StaminaTrail(Trail::FULL), BarSight::default()));
+        commands.entity(fighter).insert((HealthTrail(Trail::FULL), StaminaTrail(Trail::FULL), BarSight::default(), BarLift::default()));
     }
 }
 
@@ -377,7 +384,7 @@ fn draw_bars(
         &AttackState,
         Has<Me>,
         (Option<&MaxHealth>, Has<Elite>, Option<&Relation>),
-        (&mut HealthTrail, &mut StaminaTrail, &mut BarSight),
+        (&mut HealthTrail, &mut StaminaTrail, &mut BarSight, &mut BarLift, Option<&Motion>),
         (Option<&arena_shared::protocol::Stamina>, Option<&crate::render::PredictedWalk>),
     )>,
     mut rects: ResMut<Rects>,
@@ -390,7 +397,7 @@ fn draw_bars(
     let eye = camera_transform.translation();
     let eyes = mode.through_my_eyes();
     shown.clear();
-    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut stamina_trail, mut sight), (stamina, predicted)) in &mut fighters {
+    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut stamina_trail, mut sight, mut lift, motion), (stamina, predicted)) in &mut fighters {
         let trail = &mut trail.0;
         let max_hp = max.map_or(class.def().max_hp, |m| m.0);
         let health_fraction = health.map_or(1.0, |h| h.0 as f32 / max_hp as f32);
@@ -403,6 +410,19 @@ fn draw_bars(
         }
         let alive = health.is_none_or(Health::alive);
         let height = crate::rig::drawn_size(*class, elite);
+        // Over where its feet are, as high as its body is carried on the whole: a jump or a
+        // fall takes the bar along at once, a step's bob doesn't.
+        let feet = map.as_ref().map(|map| crate::render::shown_height(map.map(), motion, predicted, to_gameplay(body.translation)));
+        let steady = match feet {
+            Some(feet) => {
+                let carried = body.translation.y - feet;
+                let evened = lift.0.map_or(carried, |was| was + (carried - was) * (time.delta_secs() / BAR_STEADY_SECONDS).min(1.0));
+                lift.0 = Some(evened);
+                Transform::from_translation(body.translation.with_y(feet + evened))
+            }
+            None => *body,
+        };
+        let body = &steady;
         let over = bar_point(body, height);
         let hidden = !is_me
             && map.as_ref().is_some_and(|map| {
