@@ -440,10 +440,11 @@ pub fn clean_password(password: &str) -> Option<String> {
     (!clean.is_empty()).then(|| clean.to_string())
 }
 
-/// A room name as typed, made fit to show: trimmed, printable only, at most `ROOM_NAME_MAX`
-/// characters. `None` if nothing is left.
+/// A room name as typed, made fit to show: trimmed, printable only, nothing unseen that turns
+/// the text round or hides in it (`unseen`: everyone reads it in the list), at most
+/// `ROOM_NAME_MAX` characters. `None` if nothing is left.
 pub fn clean_room_name(name: &str) -> Option<String> {
-    let clean: String = name.chars().filter(|c| !c.is_control()).take(ROOM_NAME_MAX).collect();
+    let clean: String = name.chars().filter(|c| !c.is_control() && !unseen(*c)).take(ROOM_NAME_MAX).collect();
     let clean = clean.trim();
     (!clean.is_empty()).then(|| clean.to_string())
 }
@@ -528,6 +529,8 @@ mod tests {
     #[test]
     fn room_names_are_trimmed_and_capped() {
         assert_eq!(clean_room_name("  hi \n"), Some("hi".into()));
+        assert_eq!(clean_room_name("Bra\u{202E}wl\u{200B}"), Some("Brawl".into()), "marks no one sees");
+        assert_eq!(clean_room_name("\u{200B}\u{FEFF}"), None);
         assert_eq!(clean_room_name(" \t "), None);
         assert_eq!(clean_room_name(&"x".repeat(40)).unwrap().len(), ROOM_NAME_MAX);
     }
