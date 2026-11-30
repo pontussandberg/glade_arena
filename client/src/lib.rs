@@ -258,9 +258,11 @@ const CONNECT_AGAIN_FOR: Duration = Duration::from_secs(50);
 
 /// Cut off from a server we'd been connected to, we try it again every so often for a while. We
 /// come back as who we were (the same client id), and into our place if it was held. One we
-/// never reached isn't tried again: that's the page failing to start, said as such.
+/// never reached isn't tried again: that's the page failing to start, said as such. Nor one
+/// that turned us away (`rooms::TurnedAway`): it would only do so again.
 fn connect_again(
     time: Res<Time<Real>>,
+    turned_away: Res<rooms::TurnedAway>,
     client: Query<(Entity, Has<Connected>, Has<Connecting>), With<Client>>,
     mut reached: Local<bool>,
     mut lost_at: Local<Option<Duration>>,
@@ -273,7 +275,7 @@ fn connect_again(
         (*reached, *lost_at) = (true, None);
         return;
     }
-    if !*reached || connecting {
+    if !*reached || connecting || turned_away.0.is_some() {
         return;
     }
     let lost = *lost_at.get_or_insert(now);

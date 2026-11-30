@@ -20,7 +20,7 @@ use crate::arena::palette;
 use crate::lobby::{SidePanel, card, fold_chip, label, pane, pane_body, pane_header};
 use crate::prompt::Answered;
 use crate::render::{ButtonFill, button, clicked, key_chip, ui_text};
-use crate::rooms::{Answer, Asking, CurrentMap, HOME_MAP, Leaderboards, Me, RoomList, Screen, TextPrompt, request};
+use crate::rooms::{Answer, Asking, CurrentMap, HOME_MAP, Leaderboards, Me, RoomList, Screen, TextPrompt, TurnedAway, request};
 use crate::arena::palette::ui::ACCENT;
 
 pub struct BrowserPlugin;
@@ -106,9 +106,13 @@ fn spawn_connecting(mut commands: Commands) {
         });
 }
 
-fn show_connecting(client: Query<Has<Disconnected>, With<Client>>, mut text: Single<&mut Text, With<ConnectingText>>) {
+fn show_connecting(client: Query<Has<Disconnected>, With<Client>>, turned_away: Res<TurnedAway>, mut text: Single<&mut Text, With<ConnectingText>>) {
     let cut_off = client.single().unwrap_or(false);
-    let now = if cut_off { "Can't reach the server. Reload to try again" } else { "Connecting..." };
+    let now = match &turned_away.0 {
+        Some(why) => why.as_str(),
+        None if cut_off => "Can't reach the server. Reload to try again",
+        None => "Connecting...",
+    };
     if text.0 != now {
         text.0 = now.to_string();
     }

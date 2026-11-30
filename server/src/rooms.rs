@@ -76,11 +76,14 @@ impl Plugin for RoomsPlugin {
         if !app.world().contains_resource::<AfkTimeout>() {
             app.insert_resource(AfkTimeout(AFK_TIMEOUT));
         }
+        if !app.world().contains_resource::<AddressLimit>() {
+            app.insert_resource(AddressLimit { most: MOST_FROM_AN_ADDRESS, own_too: false });
+        }
         app.add_observer(forget_disconnected);
         app.add_systems(
             Update,
             // A class picked with a request (practice, the way in) is known when it's handled.
-            (greet, handle_class_choices, handle_requests, take_out_idle, give_up_held_places, send_updates, end_lingering, drop_the_silent).chain().in_set(RoomSystems),
+            (turn_away, greet, handle_class_choices, handle_requests, take_out_idle, give_up_held_places, send_updates, end_lingering, drop_the_silent).chain().in_set(RoomSystems),
         );
         app.add_observer(keep_to_a_few_an_address);
         app.add_systems(FixedUpdate, note_activity);
@@ -110,24 +113,71 @@ fn give_up_held_places(mut lobby: ResMut<Lobby>, mut ctx: Ctx) {
 /// only so many connections and one loop runs every room, so one machine isn't let take them all,
 /// or keep the loop busy making and closing rooms or spawning fighters. (This machine's own
 /// address may hold any number of connections: bots and tests come from it by the dozen. Its
-/// guests' requests are limited like anyone's.)
-const MOST_FROM_AN_ADDRESS: usize = 6;
+/// guests' requests are limited like anyone's.) Enough for a household or a hall on one line.
+const MOST_FROM_AN_ADDRESS: usize = 16;
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 const REQUESTS_A_SECOND: f32 = 20.0;
 const REQUESTS_AT_ONCE: f32 = 40.0;
 
-/// A connection from an address that already has `MOST_FROM_AN_ADDRESS` is closed again.
-fn keep_to_a_few_an_address(trigger: On<Add, Connected>, links: Query<(Entity, &PeerAddr), (With<ClientOf>, With<Connected>)>, mut commands: Commands) {
+
+/// The most connections taken from one address at once (`MOST_FROM_AN_ADDRESS` unless a test sets
+/// it), and whether this machine's own address is held to it too (a test's clients all come from
+/// it).
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct AddressLimit {
+    pub most: usize,
+    pub own_too: bool,
+}
+
+/// A connection the server won't keep, and why: its client is told (`LobbyEvent::TurnedAway`),
+/// and it's closed `TOLD_FOR` after (`turn_away`). Never a guest meanwhile, and it holds none of
+/// its address's places. When it was told.
+#[derive(Component)]
+struct TurnedAway {
+    why: &'static str,
+    told_at: Option<Duration>,
+}
+
+/// How long a connection being turned away stays open after its client is told why: a closed
+/// connection sends nothing more, so the word has to have got there (sent again if it was lost)
+/// before it's closed.
+const TOLD_FOR: Duration = Duration::from_millis(1500);
+
+/// A connection from an address that already has as many as it may (`AddressLimit`) is turned
+/// away, told why.
+fn keep_to_a_few_an_address(
+    trigger: On<Add, Connected>,
+    limit: Res<AddressLimit>,
+    links: Query<(Entity, &PeerAddr), (With<ClientOf>, With<Connected>, Without<TurnedAway>)>,
+    mut commands: Commands,
+) {
     let Ok((_, addr)) = links.get(trigger.entity) else { return };
     // An IPv4 client reaching a dual-stack socket shows up as an IPv4-mapped IPv6 address.
     let ip = addr.0.ip().to_canonical();
-    if ip.is_loopback() {
+    if ip.is_loopback() && !limit.own_too {
         return;
     }
     let others = links.iter().filter(|(link, other)| *link != trigger.entity && other.0.ip().to_canonical() == ip).count();
-    if others >= MOST_FROM_AN_ADDRESS {
-        warn!(others, "too many connections from one address: this one is closed");
-        commands.entity(trigger.entity).try_insert(lightyear::connection::client::Disconnecting);
+    if others >= limit.most {
+        warn!(others, "too many connections from one address: this one is turned away");
+        commands.entity(trigger.entity).try_insert(TurnedAway { why: "Too many players are connected from your network. Try again when one of them has left", told_at: None });
+    }
+}
+
+/// A connection being turned away is told why, then closed a moment later (`TOLD_FOR`).
+fn turn_away(time: Res<Time<Real>>, mut links: Query<(Entity, &mut TurnedAway, &mut MessageSender<LobbyEvent>), With<Connected>>, mut commands: Commands) {
+    let now = time.elapsed();
+    for (link, mut away, mut sender) in &mut links {
+        match away.told_at {
+            None => {
+                sender.send::<Reliable>(LobbyEvent::TurnedAway(away.why.into()));
+                away.told_at = Some(now);
+            }
+            Some(at) if now.saturating_sub(at) >= TOLD_FOR => {
+                commands.entity(link).try_insert(lightyear::connection::client::Disconnecting);
+            }
+            Some(_) => {}
+        }
     }
 }
 
@@ -136,7 +186,7 @@ fn keep_to_a_few_an_address(trigger: On<Add, Connected>, links: Query<(Entity, &
 fn drop_the_silent(
     time: Res<Time<Real>>,
     lobby: Res<Lobby>,
-    links: Query<Entity, (With<ClientOf>, With<Connected>)>,
+    links: Query<Entity, (With<ClientOf>, With<Connected>, Without<TurnedAway>)>,
     mut since: Local<HashMap<Entity, Duration>>,
     mut commands: Commands,
 ) {
@@ -744,7 +794,8 @@ impl Ctx<'_, '_> {
 /// `Hello`: becomes a guest, called what they were last time if that's a guest's name no one
 /// else has, or else a new one. Answered with who they are and the rooms there are.
 fn greet(
-    mut links: Query<(Entity, &RemoteId, &mut MessageReceiver<Hello>), With<ClientOf>>,
+    // (Not one being turned away: it's told why and closed, never a guest.)
+    mut links: Query<(Entity, &RemoteId, &mut MessageReceiver<Hello>), (With<ClientOf>, Without<TurnedAway>)>,
     mut lobby: ResMut<Lobby>,
     mut ctx: Ctx,
 ) {

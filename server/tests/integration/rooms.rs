@@ -3,8 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use arena_client::rooms::{CurrentRoom, Me, Notice, RoomList};
-use arena_server::rooms::AfkTimeout;
+use arena_client::rooms::{CurrentRoom, Me, Notice, RoomList, TurnedAway};
+use arena_server::rooms::{AddressLimit, AfkTimeout};
 use arena_shared::map::MapId;
 use arena_shared::protocol::*;
 use arena_shared::rooms::*;
@@ -436,4 +436,33 @@ fn playing_solo_is_a_run_of_ones_own() {
     assert!(view.solo && view.started && view.mode == Mode::Waves && view.run.is_some());
     g.run(Duration::from_millis(700));
     assert!(g.rooms_listed(1).is_empty(), "a solo run is listed");
+}
+
+/// One connection more than an address may have is turned away: its client is told why, and
+/// doesn't keep trying by itself; those already there stay.
+#[test]
+fn one_too_many_from_an_address_is_told_why() {
+    let mut g = guests(5912, &["revenant"], |server| {
+        server.insert_resource(AddressLimit { most: 1, own_too: true });
+    });
+    g.clients.push(start_guest(2, 5912, "javelinist"));
+    g.until(Duration::from_secs(15), "B told why it's turned away", |g| g.clients[1].world().resource::<TurnedAway>().0.is_some());
+    assert!(g.clients[1].world().resource::<TurnedAway>().0.as_deref().unwrap().contains("your network"));
+    assert!(g.me(1).is_none(), "one turned away was welcomed");
+    let cut_off = |g: &mut Group| {
+        let world = g.clients[1].world_mut();
+        world.query_filtered::<(Has<Disconnected>, Has<Connecting>), With<Client>>().single(world).expect("B's client")
+    };
+    g.until(Duration::from_secs(10), "B's connection closed", |g| cut_off(g).0);
+    // Longer than a client cut off waits before trying again: this one doesn't.
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        g.update();
+        assert_eq!(cut_off(&mut g), (true, false), "one turned away tried again");
+    }
+    let world = g.server.world_mut();
+    assert_eq!(world.query_filtered::<(), (With<lightyear::prelude::server::ClientOf>, With<Connected>)>().iter(world).count(), 1, "A's connection didn't stay, alone");
+    // And A is a guest as before: a room of its own is made for the asking.
+    g.ask(0, RoomRequest::PlaySolo);
+    g.until(Duration::from_secs(10), "A in a run", |g| g.room(0).is_some());
 }

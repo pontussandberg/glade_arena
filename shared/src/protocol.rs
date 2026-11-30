@@ -1010,6 +1010,9 @@ pub enum LobbyEvent {
     Left(LeaveReason),
     /// A request that couldn't be done.
     Refused(String),
+    /// The server won't have us just now, and why (too many connected from our network): the
+    /// connection is closed right after, and trying again by ourselves would only get the same.
+    TurnedAway(String),
     /// The leaderboards: the best runs against the waves for each party size
     /// (`LEADERBOARD_ROWS` of each at most), on arrival and whenever a run makes them.
     HighScores(Vec<crate::rooms::HighScore>),

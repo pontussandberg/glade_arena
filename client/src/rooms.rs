@@ -204,6 +204,11 @@ fn note_map_change(time: Res<Time>, map: Res<CurrentMap>, mut changed: ResMut<Ma
 #[derive(Resource, Default, Debug)]
 pub struct Notice(pub Option<String>);
 
+/// The server turned us away (`LobbyEvent::TurnedAway`), and why: shown instead of the
+/// connection's trouble, and it isn't tried again by itself (`connect_again`).
+#[derive(Resource, Default, Debug)]
+pub struct TurnedAway(pub Option<String>);
+
 /// The room to join (or make and start) as soon as we're welcomed, skipping the browser.
 #[derive(Resource, Default, Clone, Debug)]
 pub struct QuickJoin(pub Option<String>);
@@ -225,7 +230,7 @@ impl Plugin for RoomsNetPlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>().add_computed_state::<Picking>();
         app.init_resource::<RoomList>().init_resource::<Leaderboards>().init_resource::<TextPrompt>().init_resource::<CurrentRoom>().init_resource::<CurrentMap>();
-        app.init_resource::<Notice>().init_resource::<Leaving>().init_resource::<MapChangedAt>();
+        app.init_resource::<Notice>().init_resource::<TurnedAway>().init_resource::<Leaving>().init_resource::<MapChangedAt>();
         app.insert_resource(KeptTake::kept());
         app.insert_resource(QuickJoin(self.quick_join.clone()));
         app.insert_resource(StoredName(self.guest_name.clone()));
@@ -261,7 +266,7 @@ fn read_lobby_events(
     (mut list, mut boards, mut prompt): (ResMut<RoomList>, ResMut<Leaderboards>, ResMut<TextPrompt>),
     mut room: ResMut<CurrentRoom>,
     mut current_map: ResMut<CurrentMap>,
-    (mut notice, mut kept): (ResMut<Notice>, ResMut<KeptTake>),
+    (mut notice, mut kept, mut turned_away): (ResMut<Notice>, ResMut<KeptTake>, ResMut<TurnedAway>),
     mut leaving: ResMut<Leaving>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
@@ -273,6 +278,7 @@ fn read_lobby_events(
                 info!(guest_id, name, resumed, "welcome");
                 save_guest_name(&name);
                 commands.insert_resource(Me { guest_id, name, rejoin });
+                turned_away.0 = None;
                 // Back in a held place, we're where we were. Otherwise we're new to the server
                 // (our place wasn't held, or it's another run of it): in no room, whatever we
                 // were in before the connection dropped.
@@ -322,6 +328,10 @@ fn read_lobby_events(
                 }
             }
             LobbyEvent::Refused(why) => notice.0 = Some(why),
+            LobbyEvent::TurnedAway(why) => {
+                warn!(why, "turned away by the server");
+                turned_away.0 = Some(why);
+            }
         }
     }
 }

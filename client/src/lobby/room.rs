@@ -10,7 +10,7 @@ use arena_shared::rooms::{MAX_PER_TEAM, Member, Mode, NO_TEAM, Phase, RoomView, 
 use crate::arena::palette::ui::ACCENT;
 use crate::arena::palette;
 use crate::render::{button, clicked, shown, ui_text};
-use crate::rooms::{CurrentRoom, Me, Notice, Screen, request};
+use crate::rooms::{CurrentRoom, Me, Notice, Screen, TurnedAway, request};
 
 /// The room column: a pane titled with the room's name, folding open and shut. Open: a line on
 /// what it is, a line on where it stands, and for the leader its switches; who's in it; the way
@@ -287,10 +287,13 @@ pub(super) fn room_buttons(buttons: Query<(Ref<Interaction>, &RoomButton)>, mut 
 pub(super) fn show_status(
     client: Query<(Has<Connected>, Has<Disconnected>), With<Client>>,
     notice: Res<Notice>,
+    turned_away: Res<TurnedAway>,
     mut status: Single<&mut Text, With<Status>>,
 ) {
     let Ok((connected, disconnected)) = client.single() else { return };
     let text = match (connected, disconnected) {
+        // Turned away by the server (as we came back to it): its reason, and no trying again.
+        _ if turned_away.0.is_some() => turned_away.0.clone().unwrap_or_default(),
         (true, _) => notice.0.clone().unwrap_or_default(),
         // We'd reached it to be in a room, so it's tried again by itself for a while (`connect_again`).
         (false, true) => "Cut off from the server: trying again. Reload if it doesn't come back".to_string(),

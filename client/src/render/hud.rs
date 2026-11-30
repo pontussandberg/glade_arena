@@ -242,12 +242,13 @@ pub(super) struct FrameRate {
 }
 
 /// The ping and frame rate (and, for watching the netcode, the jitter and the prediction's
-/// numbers), or that we're connecting or cut off.
+/// numbers), or that we're connecting, cut off or turned away.
 pub(super) fn update_status(
     time: Res<Time<Real>>,
     mut frame_rate: Local<FrameRate>,
     mut status: Single<&mut Text, With<Status>>,
     client: Query<(&Link, Has<Connected>, Option<&Disconnected>), With<Client>>,
+    turned_away: Res<crate::rooms::TurnedAway>,
     predicted: Query<(&PredictedWalk, &Pos, &arena_shared::protocol::Motion), With<crate::Me>>,
 ) {
     frame_rate.seconds += time.delta_secs();
@@ -260,7 +261,9 @@ pub(super) fn update_status(
     *frame_rate = FrameRate { shown: (frame_rate.frames as f32 / frame_rate.seconds).round() as u32, ..default() };
     let Ok((link, connected, disconnected)) = client.single() else { return };
     let mut text = String::new();
-    if let Some(disconnected) = disconnected {
+    if let Some(why) = &turned_away.0 {
+        let _ = write!(text, "DISCONNECTED. {why}.");
+    } else if let Some(disconnected) = disconnected {
         let _ = write!(text, "DISCONNECTED ({}). Trying again; reload the page if it doesn't come back.", disconnected.reason);
     } else if !connected {
         text.push_str("connecting...");
