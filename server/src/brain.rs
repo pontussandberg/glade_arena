@@ -48,6 +48,8 @@ pub(crate) struct Mob {
     pub(crate) burst: bool,
     /// When each of its tricks may go again.
     pub(crate) ready_at: Vec<u32>,
+    /// When it may use a trick again after its last (`TRICK_PAUSE_TICKS`), whichever that was.
+    tricks_from: u32,
     /// Which way round its prey it closes in from, so a pack surrounds rather than stacks.
     pub(crate) flank: f32,
     pub(crate) enraged: bool,
@@ -145,8 +147,40 @@ impl Mob {
         let tricks = def.map_or(&[][..], |m| &m.tricks[..]);
         // Each trick's first go comes a while in, not all at once.
         let ready_at = tricks.iter().map(|trick| now + trick_every(trick).map_or(0, |every| fastrand::u32(every / 3..=every))).collect();
-        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default(), no_way_since: now }
+        Mob { bounty, burst: false, ready_at, tricks_from: 0, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default(), no_way_since: now }
     }
+
+    /// Whether its trick `i` may go off at `now`: its own time has come (`ready_at`), and unless
+    /// it `comes_over` it (`comes_over`), the pause after its last trick is over.
+    fn may_trick(&self, i: usize, comes_over: bool, now: u32) -> bool {
+        now >= self.ready_at.get(i).copied().unwrap_or(0) && (comes_over || now >= self.tricks_from)
+    }
+
+    /// Its trick `i` went off at `now`: not again for `every` (if it's one that goes off now and
+    /// then), and none of its others for a short while (`TRICK_PAUSE_TICKS`).
+    fn tricked(&mut self, i: usize, every: Option<u32>, now: u32) {
+        self.wait(i, every, now);
+        self.tricks_from = now + TRICK_PAUSE_TICKS;
+    }
+
+    /// Its trick `i`'s time came at `now`, whether or not there was anything for it to do: not
+    /// again for `every`.
+    fn wait(&mut self, i: usize, every: Option<u32>, now: u32) {
+        if let (Some(every), Some(at)) = (every, self.ready_at.get_mut(i)) {
+            *at = now + every;
+        }
+    }
+}
+
+/// How long a monster waits after any trick of its before it uses another, each still keeping
+/// to its own time (`Mob::ready_at`): two that come due together go off one after the other,
+/// never on one tick. Its plain attack is no trick, and neither waits nor is waited for.
+const TRICK_PAUSE_TICKS: u32 = TICK_HZ as u32;
+
+/// Whether a trick is something that comes over the monster rather than something it uses: it
+/// doesn't wait for the pause between tricks (`TRICK_PAUSE_TICKS`), nor start one.
+fn comes_over(trick: &Trick) -> bool {
+    matches!(trick, Trick::Enrage { .. })
 }
 
 /// How often a trick that goes off now and then does.
@@ -368,11 +402,13 @@ pub(super) fn think(
             deeds.0.push(Deed::ClimbStep { entity, to, feet });
         }
         for (i, trick) in mob_def.tricks.iter().enumerate() {
-            if now < mob.ready_at.get(i).copied().unwrap_or(0) {
+            if !mob.may_trick(i, comes_over(trick), now) {
                 continue;
             }
             let every = trick_every(trick);
-            let mut fired = false;
+            // Whether its time is used up (`Mob::wait`), and whether it did anything
+            // (`Mob::tricked`): a summoner with all it may have up has nothing to call.
+            let (mut fired, mut used) = (false, false);
             match trick {
                 Trick::Lunge { slot, within } => {
                     let slot = AbilitySlot(*slot);
@@ -381,6 +417,7 @@ pub(super) fn think(
                     if ready && sees && climb.is_none() && dist > 2.0 && dist < *within {
                         // Through its prey, not just up to it.
                         input.order_cast(slot, to + to.normalize_or_zero() * 1.5);
+                        used = true;
                     }
                 }
                 Trick::Slam { slot, within } => {
@@ -388,10 +425,12 @@ pub(super) fn think(
                     let ready = def.ability(slot).is_some_and(|a| now >= cooldowns.usable_at(slot, a));
                     if ready && dist < *within {
                         input.order_cast(slot, to);
+                        used = true;
                     }
                 }
                 Trick::Burst { within, damage, radius, color } if dist < *within && !mob.burst => {
                     mob.burst = true;
+                    used = true;
                     let by = By { id: id.0, class: *class, side, source: Source::Trick };
                     deeds.0.push(Deed::Burst { by, entity, at: pos.0, radius: *radius, damage: mighty(*damage, might), color: *color });
                 }
@@ -403,13 +442,14 @@ pub(super) fn think(
                     if up < *max
                         && let Some(kind) = ClassId::by_key(kind)
                     {
+                        used = true;
                         let count = (*count).min(max - up);
                         deeds.0.push(Deed::Summon { room: *room, class: kind, count, at: pos.0, might, raiser: entity });
                     }
                 }
                 Trick::Summon { .. } => {}
                 Trick::Mend { radius, amount, .. } => {
-                    fired = true;
+                    (fired, used) = (true, true);
                     deeds.0.push(Deed::Mend { room: *room, at: pos.0, radius: *radius, amount: *amount });
                 }
                 // A ring goes out every way, so it's held till there's prey it could reach and see
@@ -417,7 +457,7 @@ pub(super) fn think(
                 Trick::Ring { .. } if !(sees && def.attack.kind.shot().is_some_and(|shot| dist <= shot.edge_reach())) => {}
                 Trick::Ring { count, .. } | Trick::Fan { count, .. } => {
                     let Some(shot) = def.attack.kind.shot().filter(|_| *count > 0) else { continue };
-                    fired = true;
+                    (fired, used) = (true, true);
                     let (from, step) = match trick {
                         Trick::Fan { spread, .. } => (to.to_angle() - spread / 2.0, spread / count.saturating_sub(1).max(1) as f32),
                         _ => (mob.flank, TAU / *count as f32),
@@ -434,7 +474,7 @@ pub(super) fn think(
                 Trick::Mortar { damage, radius, fuse_ticks, count, scatter, shell, .. } => {
                     // Only at prey it can reach with a throw.
                     if dist < MORTAR_REACH {
-                        fired = true;
+                        (fired, used) = (true, true);
                         let by = By { id: id.0, class: *class, side, source: Source::Trick };
                         for at in shell_spots(map, target, *count, *scatter, mob.flank) {
                             deeds.0.push(Deed::Mortar { by, from: pos.0, at, radius: *radius, damage: mighty(*damage, might), fuse: *fuse_ticks, shell: *shell });
@@ -454,7 +494,7 @@ pub(super) fn think(
                         .map(|(reach, turn)| pos.0 + away.rotate(Vec2::from_angle(turn)) * reach)
                         .find(|spot| map.walkable_at(*spot) && map.line_walkable(pos.0, *spot) && spot.distance(target) > *within);
                     if let Some(to) = spot {
-                        fired = true;
+                        (fired, used) = (true, true);
                         input.move_to = None;
                         input.fire = false;
                         let by = By { id: id.0, class: *class, side, source: Source::Trick };
@@ -471,8 +511,10 @@ pub(super) fn think(
                     }
                 }
             }
-            if fired && let (Some(every), Some(at)) = (every, mob.ready_at.get_mut(i)) {
-                *at = now + every;
+            if used {
+                mob.tricked(i, every, now);
+            } else if fired {
+                mob.wait(i, every, now);
             }
             // Gone from here: its other tricks wait for it to be there (they'd go off from here).
             if fired && matches!(trick, Trick::Blink { .. }) {
@@ -669,6 +711,42 @@ mod tests {
         }
         assert_eq!(shell_spots(map, open, 5, 3.0, 0.4).len(), 5, "out in the open, all of them");
         assert_eq!(shell_spots(map, open, 1, 3.0, 0.4), vec![open]);
+    }
+
+    /// Tricks that come due together go off a pause apart, one a tick at most, each as soon as
+    /// the pause lets it; one's own time still holds it back after that, and what comes over a
+    /// monster (`comes_over`) neither waits nor is waited for.
+    #[test]
+    fn tricks_go_off_a_pause_apart() {
+        let lich = ClassId::by_key("pale_lich").unwrap();
+        let tricks = &lich.def().mob.as_ref().unwrap().tricks;
+        assert!(tricks.len() >= 3 && !tricks.iter().any(comes_over), "the lich's tricks have changed: {tricks:?}");
+        let start = 1000;
+        let mut mob = Mob::new(lich, start, 0, None);
+        // All due at once, as `think` goes through them each tick: every one goes off whenever
+        // it may.
+        mob.ready_at.iter_mut().for_each(|at| *at = start);
+        let every = 3 * TRICK_PAUSE_TICKS + 5;
+        let mut went: Vec<(u32, usize)> = Vec::new();
+        for now in start..start + 8 * TRICK_PAUSE_TICKS {
+            for i in 0..tricks.len() {
+                if mob.may_trick(i, false, now) {
+                    mob.tricked(i, Some(every), now);
+                    went.push((now, i));
+                }
+            }
+        }
+        assert_eq!(went[..3], [(start, 0), (start + TRICK_PAUSE_TICKS, 1), (start + 2 * TRICK_PAUSE_TICKS, 2)], "not one after the other, a pause apart");
+        assert!(went.windows(2).all(|pair| pair[1].0 - pair[0].0 >= TRICK_PAUSE_TICKS), "two tricks within the pause: {went:?}");
+        // The first again only once its own time is over, though the pause was over sooner.
+        assert_eq!(went[3], (start + every, 0), "its own time didn't hold it: {went:?}");
+        // What comes over it goes off in the pause; a trick with nothing to do starts none.
+        let now = went.last().unwrap().0 + 1;
+        mob.ready_at.iter_mut().for_each(|at| *at = now);
+        assert!(!mob.may_trick(1, false, now) && mob.may_trick(1, true, now));
+        let now = now + TRICK_PAUSE_TICKS;
+        mob.wait(1, Some(every), now);
+        assert!(!mob.may_trick(1, false, now) && mob.may_trick(2, false, now), "a trick that did nothing held the others up");
     }
 
     /// A monster has no way when its pursuit has nothing for it, or walks it into something the
