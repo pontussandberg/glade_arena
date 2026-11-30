@@ -815,15 +815,16 @@ pub struct PlayerInput {
 
 impl PlayerInput {
     /// Whether it's an input a client's commands could have made: every number in it a number,
-    /// its aim no steeper nor further aside than a camera looks (`PlayerCommand::Aim`). For
-    /// input that didn't come by commands (a take's).
+    /// its aim no steeper nor further aside than a camera looks (`PlayerCommand::Aim`), and no
+    /// ability ordered twice (`order_cast` keeps one order a slot). For input that didn't come
+    /// by commands (a take's).
     pub fn sound(&self) -> bool {
         self.move_to.is_none_or(Vec2::is_finite)
             && self.walk.is_finite()
             && self.aim.is_finite()
             && self.climb.abs() <= crate::config::MOST_CLIMB
             && (0.0..=crate::config::ACTION_SHOULDER).contains(&self.aside)
-            && self.casts.iter().flatten().all(|cast| cast.aim.is_finite())
+            && self.casts().enumerate().all(|(i, cast)| cast.aim.is_finite() && self.casts().skip(i + 1).all(|other| other.slot != cast.slot))
     }
 
     /// Orders the ability in `slot` used toward `aim`, after any ordered before it. Pressed again
@@ -1046,8 +1047,10 @@ impl Take {
     }
 
     /// The hero it plays as, if it's a take a bot can play on `map`: recorded there, from a spot
-    /// on open ground, as a hero there is, no longer than one may be, and every input in it one
-    /// a client could have sent (`PlayerInput::sound`). Else why not: it comes from a client.
+    /// inside the playable area (anywhere a fighter can stand: in waded water or up on crates
+    /// too, so not only open ground), as a hero there is, no longer than one may be, and every
+    /// input in it one a client could have sent (`PlayerInput::sound`). Else why not: it comes
+    /// from a client.
     pub fn playable_on(&self, map: crate::map::MapId) -> Result<ClassId, &'static str> {
         if self.map != map {
             return Err("The take was recorded on another map");
@@ -1058,7 +1061,7 @@ impl Take {
         if self.ticks.len() > crate::config::LONGEST_TAKE_TICKS {
             return Err("The take is too long");
         }
-        if !self.start.is_finite() || !map.map().walkable_at(self.start) || !self.ticks.iter().all(PlayerInput::sound) {
+        if !self.start.is_finite() || map.map().edge_margin(self.start) < 0.0 || !self.ticks.iter().all(PlayerInput::sound) {
             return Err("The take couldn't be read: record a new one");
         }
         ClassId::by_key(&self.class).and_then(ClassId::pickable).ok_or("The take's hero is gone: record a new one")
@@ -1068,11 +1071,21 @@ impl Take {
 /// Reliable, ordered channel for the few messages we send.
 pub struct Reliable;
 
+/// Reliable channel of its own for a take going either way (`LobbyEvent::Take`,
+/// `RoomRequest::PlaceBot`): one is many packets, and on `Reliable` every command and lobby
+/// message after it would wait in line until the whole of it was through.
+pub struct Takes;
+
 pub struct ProtocolPlugin;
 
 impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         app.add_channel::<Reliable>(ChannelSettings {
+            mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
+            ..default()
+        })
+        .add_direction(NetworkDirection::Bidirectional);
+        app.add_channel::<Takes>(ChannelSettings {
             mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
             ..default()
         })

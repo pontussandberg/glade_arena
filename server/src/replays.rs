@@ -8,7 +8,7 @@
 use super::*;
 
 use arena_shared::map::MapId;
-use arena_shared::protocol::{LobbyEvent, Reliable, Take};
+use arena_shared::protocol::{LobbyEvent, Take, Takes};
 
 use crate::rooms::{InRoom, Lobby};
 
@@ -20,7 +20,7 @@ pub(crate) struct Recording {
     ticks: Vec<PlayerInput>,
 }
 
-/// Server-only: asked to stop recording and save the take (`RoomRequest::Record(false)`).
+/// Server-only: asked to stop recording and hand the take over (`RoomRequest::Record(false)`).
 #[derive(Component)]
 pub(crate) struct StopRecording;
 
@@ -56,7 +56,7 @@ pub(super) fn record_inputs(
             if let (Some((start, class, map)), Ok(mut sender)) = (recording.began, senders.get_mut(controlled_by.owner)) {
                 let ticks = std::mem::take(&mut recording.ticks);
                 info!(ticks = ticks.len(), class = class.def().name, "take recorded");
-                sender.send::<Reliable>(LobbyEvent::Take(Take { map, class: class.def().id.clone(), start, ticks }));
+                sender.send::<Takes>(LobbyEvent::Take(Take { map, class: class.def().id.clone(), start, ticks }));
             }
             commands.entity(player).remove::<(Recording, StopRecording)>();
         }

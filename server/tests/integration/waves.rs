@@ -436,9 +436,20 @@ fn a_recorded_take_plays_back_as_a_looping_bot() {
     assert_eq!((take.map, take.class.as_str(), take.start), (MapId::Crossing, "javelinist", start));
     assert_eq!(Take::from_text(&take.to_text().unwrap()), Some(take.clone()), "the take doesn't read back as it was kept");
     // One that isn't a take a client could have recorded is turned down.
-    let mut broken = take.clone();
-    broken.ticks[0].walk = Vec2::NAN;
-    assert!(broken.playable_on(MapId::Crossing).is_err() && take.playable_on(MapId::Gorge).is_err() && take.playable_on(MapId::Crossing).is_ok());
+    assert!(take.playable_on(MapId::Crossing).is_ok() && take.playable_on(MapId::Gorge).is_err());
+    let breaks: [fn(&mut Take); 5] = [
+        |t| t.ticks[0].walk = Vec2::NAN,
+        // The same ability ordered twice in a tick: commands keep one order a slot.
+        |t| t.ticks[0].casts[..2].fill(Some(arena_shared::abilities::CastOrder { slot: arena_shared::abilities::AbilitySlot(0), aim: Vec2::X })),
+        |t| t.start = Vec2::splat(1e6),
+        |t| t.class = "no such hero".into(),
+        |t| t.ticks.resize(arena_shared::config::LONGEST_TAKE_TICKS + 1, PlayerInput::default()),
+    ];
+    for (n, break_it) in breaks.into_iter().enumerate() {
+        let mut broken = take.clone();
+        break_it(&mut broken);
+        assert!(broken.playable_on(MapId::Crossing).is_err(), "broken take {n} was taken");
+    }
     // Out of the way, so the bot walks its stretch alone.
     let away = open_near(MapId::Crossing, start + Vec2::new(0.0, 6.0));
     for _ in 0..5 {
