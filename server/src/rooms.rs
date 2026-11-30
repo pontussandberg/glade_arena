@@ -123,7 +123,6 @@ const HELLO_WITHIN: Duration = Duration::from_secs(10);
 const REQUESTS_A_SECOND: f32 = 20.0;
 const REQUESTS_AT_ONCE: f32 = 40.0;
 
-
 /// The most connections taken from one address at once (`MOST_FROM_AN_ADDRESS` unless a test sets
 /// it), and whether this machine's own address is held to it too (a test's clients all come from
 /// it).
@@ -134,8 +133,8 @@ pub struct AddressLimit {
 }
 
 /// A connection the server won't keep, and why: its client is told (`LobbyEvent::TurnedAway`),
-/// and it's closed `TOLD_FOR` after (`turn_away`). Never a guest meanwhile, and it holds none of
-/// its address's places. When it was told.
+/// and it's closed `TOLD_FOR` after it was told (`told_at`, by `turn_away`). Never a guest
+/// meanwhile, and it holds none of its address's places.
 #[derive(Component)]
 struct TurnedAway {
     why: &'static str,
@@ -148,23 +147,32 @@ struct TurnedAway {
 const TOLD_FOR: Duration = Duration::from_millis(1500);
 
 /// A connection from an address that already has as many as it may (`AddressLimit`) is turned
-/// away, told why.
+/// away, told why. One from an address that already has as many being turned away is closed at
+/// once, untold: the ones kept open to be told mustn't become a way past the limit.
 fn keep_to_a_few_an_address(
     trigger: On<Add, Connected>,
     limit: Res<AddressLimit>,
-    links: Query<(Entity, &PeerAddr), (With<ClientOf>, With<Connected>, Without<TurnedAway>)>,
+    links: Query<(Entity, &PeerAddr, Has<TurnedAway>), (With<ClientOf>, With<Connected>)>,
     mut commands: Commands,
 ) {
-    let Ok((_, addr)) = links.get(trigger.entity) else { return };
+    let Ok((_, addr, _)) = links.get(trigger.entity) else { return };
     // An IPv4 client reaching a dual-stack socket shows up as an IPv4-mapped IPv6 address.
     let ip = addr.0.ip().to_canonical();
     if ip.is_loopback() && !limit.own_too {
         return;
     }
-    let others = links.iter().filter(|(link, other)| *link != trigger.entity && other.0.ip().to_canonical() == ip).count();
-    if others >= limit.most {
+    let (mut others, mut being_turned_away) = (0, 0);
+    for (link, other, away) in &links {
+        if link != trigger.entity && other.0.ip().to_canonical() == ip {
+            if away { being_turned_away += 1 } else { others += 1 }
+        }
+    }
+    if others >= limit.most && being_turned_away >= limit.most {
+        warn!(others, being_turned_away, "too many connections from one address: this one is closed");
+        commands.entity(trigger.entity).try_insert(lightyear::connection::client::Disconnecting);
+    } else if others >= limit.most {
         warn!(others, "too many connections from one address: this one is turned away");
-        commands.entity(trigger.entity).try_insert(TurnedAway { why: "Too many players are connected from your network. Try again when one of them has left", told_at: None });
+        commands.entity(trigger.entity).try_insert(TurnedAway { why: "Too many players are connected from your network. Reload to try again once one of them has left", told_at: None });
     }
 }
 
@@ -649,7 +657,8 @@ impl Lobby {
         for member in &room.members {
             if let Some(guest) = self.guests.get_mut(member) {
                 guest.playing = false;
-                // (One whose place was held has it given up now: `give_up_held_places`.)
+                // (One whose place was held has it given up before this frame's requests are
+                // handled: `give_up_held_places`.)
                 guest.ready = false;
                 guest.fighter = None;
             }
@@ -804,14 +813,14 @@ impl Ctx<'_, '_> {
 /// `Hello`: becomes a guest, called what they were last time if that's a guest's name no one
 /// else has, or else a new one. Answered with who they are and the rooms there are.
 fn greet(
-    // (Not one being turned away: it's told why and closed, never a guest.)
-    mut links: Query<(Entity, &RemoteId, &mut MessageReceiver<Hello>), (With<ClientOf>, Without<TurnedAway>)>,
+    mut links: Query<(Entity, &RemoteId, &mut MessageReceiver<Hello>, Has<TurnedAway>), With<ClientOf>>,
     mut lobby: ResMut<Lobby>,
     mut ctx: Ctx,
 ) {
-    for (link, remote, mut receiver) in &mut links {
+    for (link, remote, mut receiver, turned_away) in &mut links {
         for Hello { guest_name: stored, rejoin } in receiver.receive() {
-            if lobby.guests.contains_key(&link) {
+            // Read and dropped from one being turned away: it's told why and closed, never a guest.
+            if turned_away || lobby.guests.contains_key(&link) {
                 continue;
             }
             // Back within the time their place in a match was held: who they were, in the room
@@ -948,6 +957,8 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             join(lobby, ctx, link, key)?;
         }
         RoomRequest::QuickJoin(name) => {
+            // Nothing unseen first, so a hidden mark can't slip "Practice ..." past its check.
+            let name: String = name.chars().filter(|c| room_name_char(*c)).collect();
             // "Practice <map>" (its label, e.g. "Practice Ravenhold"): a practice room of one's
             // own on that map, to walk it in peace; "Practice Ravenhold at 10 -4" starts there
             // (read before the name is cut to length: the room is only ever called "Practice").
@@ -1062,9 +1073,15 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             if lobby.rooms[&key].solo {
                 return Err("A run of your own is fought or left");
             }
+            let id = lobby.guests[&link].id;
             lobby.guests.get_mut(&link).expect("checked").playing = false;
             let room = lobby.rooms.get_mut(&key).expect("in it");
             room.changed = true;
+            // Their ready goes with them: not counted out in the lobby, nor brought back in to
+            // bring the wave on as they come back.
+            if let Some(run) = room.run.as_mut() {
+                run.ready.retain(|g| *g != id);
+            }
             // With the match on, the fighter stays in it: standing where it was, taking no
             // orders, struck and killed like any other, and theirs again as it is when they come
             // back in. Stepping out is no way out of a fight (nor back in whole). Leaving the
@@ -1323,10 +1340,11 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
         }
         // In a run: ready for the next wave, which cuts the shop's time short. Only from one in
         // the arena playing their fighter: said while still picking who to play (or out in the
-        // lobby), it would bring the wave on as they got in, their shop's time gone.
+        // lobby), it would bring the wave on as they got in, their shop's time gone. Not ready
+        // any more is taken from anyone: it brings nothing on.
         RoomRequest::Ready(ready) => {
             let key = room_key.ok_or("You're not in a room")?;
-            if lobby.fighter(link).is_none() || !lobby.playing(link) {
+            if ready && (lobby.fighter(link).is_none() || !lobby.playing(link)) {
                 return Err("You're not in the arena");
             }
             let id = lobby.guests[&link].id;
@@ -1510,15 +1528,17 @@ fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result
         return Err("The shop is open while a match is on");
     }
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
+    let fighter = lobby.fighter(link);
     // Not from the lobby, with their fighter left standing by the merchant.
-    let (pos, class) = ctx.fighter_of(lobby.fighter(link)).filter(|_| lobby.playing(link)).ok_or("You're not in the arena")?;
-    // The map changed in this very frame: the world doesn't show its fighters waiting to be
-    // placed yet (that's a command, done after the requests).
-    if room.moved_at == Some(ctx.time.elapsed()) || lobby.fighter(link).is_some_and(|fighter| ctx.unplaced.contains(fighter)) {
-        return Err("You've only just got here");
-    }
-    if ctx.fallen(lobby.fighter(link)) {
+    let (pos, class) = ctx.fighter_of(fighter).filter(|_| lobby.playing(link)).ok_or("You're not in the arena")?;
+    if ctx.fallen(fighter) {
         return Err("You can't trade while you're out of the fight");
+    }
+    // Not placed yet: spawned earlier this frame (a class picked), it stands where it was
+    // spawned. Or the map changed in this very frame, and the world doesn't show its fighters
+    // waiting yet (that's a command, done after the requests).
+    if room.moved_at == Some(ctx.time.elapsed()) || fighter.is_some_and(|fighter| ctx.unplaced.contains(fighter)) {
+        return Err("You've only just got here");
     }
     if pos.distance(shop) > SHOP_RADIUS + 0.5 {
         return Err("Walk up to the merchant to trade");
@@ -1853,7 +1873,8 @@ fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>,
     // In a match with others, their place is held a while (`HELD_FOR`) under a stand-in for the
     // link that's gone: still a member, their fighter left standing where it was, taking no
     // orders, struck and killed like any other (`Unmanned`), till they're back, the time is up or
-    // the room is back in its lobby (`give_up_held_places`). A run of one's own, or practice, ends with the connection.
+    // the room is back in its lobby (`give_up_held_places`). A run of one's own, or practice,
+    // ends with the connection.
     let held = lobby.guests.get(&link).and_then(|guest| guest.room).filter(|key| lobby.rooms.get(key).is_some_and(|room| room.started && !room.solo && !room.practice && room.members.len() > 1));
     if let Some(key) = held {
         let place = ctx.commands.spawn(Name::from("A dropped player's place")).id();
@@ -1870,10 +1891,15 @@ fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>,
             ));
         }
         info!(guest = guest.id, name = guest.name, "connection dropped in a match: their place is held");
+        let id = guest.id;
         lobby.rekey(link, place);
+        let Lobby { rooms, guests, .. } = &mut *lobby;
+        // Their ready goes with them, as when stepping out: gone, they can't take it back.
+        if let Some(run) = rooms.get_mut(&key).and_then(|room| room.run.as_mut()) {
+            run.ready.retain(|g| *g != id);
+        }
         // One who's gone can't lead (start the next match, change the map): the next member
         // still here does, if there is one.
-        let Lobby { rooms, guests, .. } = &mut *lobby;
         if let Some(room) = rooms.get_mut(&key)
             && room.leader == place
             && let Some(next) = room.members.iter().copied().find(|member| guests.get(member).is_some_and(|guest| guest.away_until.is_none()))

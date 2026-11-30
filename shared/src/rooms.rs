@@ -141,20 +141,27 @@ fn score_name_chars(name: &str) -> impl Iterator<Item = char> + '_ {
 
 /// Characters that take no room but change how the text round them reads: marks that set its
 /// direction or override it, joiners and zero-width spaces, line and paragraph separators, soft
-/// hyphens and other invisible format marks, the byte-order mark, tags.
+/// hyphens and other invisible format marks, variation selectors, blank fillers that only look
+/// like a space, the byte-order mark, tags.
 fn unseen(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
             | '\u{034F}'
             | '\u{061C}'
-            | '\u{180E}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -444,9 +451,16 @@ pub fn clean_password(password: &str) -> Option<String> {
 /// the text round or hides in it (`unseen`: everyone reads it in the list), at most
 /// `ROOM_NAME_MAX` characters. `None` if nothing is left.
 pub fn clean_room_name(name: &str) -> Option<String> {
-    let clean: String = name.chars().filter(|c| !c.is_control() && !unseen(*c)).take(ROOM_NAME_MAX).collect();
+    // Leading spaces dropped before the cap, so they don't use up the name's room.
+    let clean: String = name.chars().filter(|c| room_name_char(*c)).skip_while(|c| c.is_whitespace()).take(ROOM_NAME_MAX).collect();
     let clean = clean.trim();
     (!clean.is_empty()).then(|| clean.to_string())
+}
+
+/// Whether `c` may be in a room name (`clean_room_name`): printable, and nothing `unseen`. The
+/// name's box takes only these as they're typed, so it shows what the list will.
+pub fn room_name_char(c: char) -> bool {
+    !c.is_control() && !unseen(c)
 }
 
 /// What guest names are made of (plain ASCII, as the UI's font has it).
@@ -531,6 +545,8 @@ mod tests {
         assert_eq!(clean_room_name("  hi \n"), Some("hi".into()));
         assert_eq!(clean_room_name("Bra\u{202E}wl\u{200B}"), Some("Brawl".into()), "marks no one sees");
         assert_eq!(clean_room_name("\u{200B}\u{FEFF}"), None);
+        assert_eq!(clean_room_name("Bra\u{3164}w\u{FE0F}l"), Some("Brawl".into()), "fillers and selectors");
+        assert_eq!(clean_room_name(&format!("{}Brawl", " ".repeat(30))), Some("Brawl".into()), "leading spaces don't use the cap");
         assert_eq!(clean_room_name(" \t "), None);
         assert_eq!(clean_room_name(&"x".repeat(40)).unwrap().len(), ROOM_NAME_MAX);
     }
