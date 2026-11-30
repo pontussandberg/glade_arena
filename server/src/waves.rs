@@ -614,7 +614,7 @@ pub(super) fn shelter(
             let to = (1..=(REBIRTH_REACH * 4.0) as i32)
                 .map(|step| at.0 + dir * step as f32 * 0.25)
                 .filter(|p| p.distance(at.0) > away.length())
-                .take_while(|p| map.line_walkable_at(pos.0, *p, motion.height))
+                .take_while(|p| map.shove_walkable_at(pos.0, *p, motion.height))
                 .last();
             if let Some(to) = to {
                 pos.0 = to;

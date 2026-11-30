@@ -876,6 +876,13 @@ impl Map {
             && !STEPS.iter().map(|d| d.as_vec2() * NAV_RADIUS).any(|o| sheer(b, o, length) && !sheer(a, o, 0.0))
     }
 
+    /// `line_walkable_at` for a body moved by something other than its own walking (a shove, a
+    /// pull, a nudge apart): never onto ground nothing stands on (`unstandable`), which one up on
+    /// something, climbing or in the air would otherwise be moved out over, to come down in.
+    pub fn shove_walkable_at(&self, a: Vec2, b: Vec2, feet: f32) -> bool {
+        !self.unstandable(Map::tile_of(b)) && self.line_walkable_at(a, b, feet)
+    }
+
     /// True if a body of radius `NAV_RADIUS` can move in a straight line from `a` to `b`: nothing
     /// blocked in the way, and the ground not rising too steeply (`climbable`).
     ///
