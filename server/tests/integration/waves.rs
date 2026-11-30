@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+use arena_client::ChosenClass;
 use arena_client::bot::BotPlugin;
 use arena_client::rooms::{CurrentRoom, Me as Guest};
 use arena_shared::items::{Item, Satchel};
@@ -413,7 +414,6 @@ fn frostbolts_shatter_over_those_round_their_mark() {
 /// runs out.
 #[test]
 fn a_recorded_take_plays_back_as_a_looping_bot() {
-    let _ = std::fs::remove_file("recordings/practice-bot.ron");
     let mut p = Party::new(5855, "javelinist", false);
     p.ask(RoomRequest::Practice(MapId::Crossing));
     p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && sees(&mut p.client, 1).is_some());
@@ -431,14 +431,32 @@ fn a_recorded_take_plays_back_as_a_looping_bot() {
     p.until(Duration::from_secs(5), "walked while recording", |p| player::<Pos>(&mut p.server, 1).is_some_and(|pos| pos.0.x > start.x + 1.5));
     p.ask(RoomRequest::Record(false));
     set_input(&mut p.client, PlayerInput::default());
-    p.until(Duration::from_secs(3), "the take saved", |_| std::path::Path::new("recordings/practice-bot.ron").exists());
+    p.until(Duration::from_secs(3), "handed the take", |p| p.client.world().resource::<arena_client::rooms::KeptTake>().0.is_some());
+    let take = p.client.world().resource::<arena_client::rooms::KeptTake>().0.clone().unwrap();
+    assert_eq!((take.map, take.class.as_str(), take.start), (MapId::Crossing, "javelinist", start));
+    assert_eq!(Take::from_text(&take.to_text().unwrap()), Some(take.clone()), "the take doesn't read back as it was kept");
+    // One that isn't a take a client could have recorded is turned down.
+    assert!(take.playable_on(MapId::Crossing).is_ok() && take.playable_on(MapId::Gorge).is_err());
+    let breaks: [fn(&mut Take); 5] = [
+        |t| t.ticks[0].walk = Vec2::NAN,
+        // The same ability ordered twice in a tick: commands keep one order a slot.
+        |t| t.ticks[0].casts[..2].fill(Some(arena_shared::abilities::CastOrder { slot: arena_shared::abilities::AbilitySlot(0), aim: Vec2::X })),
+        |t| t.start = Vec2::splat(1e6),
+        |t| t.class = "no such hero".into(),
+        |t| t.ticks.resize(arena_shared::config::LONGEST_TAKE_TICKS + 1, PlayerInput::default()),
+    ];
+    for (n, break_it) in breaks.into_iter().enumerate() {
+        let mut broken = take.clone();
+        break_it(&mut broken);
+        assert!(broken.playable_on(MapId::Crossing).is_err(), "broken take {n} was taken");
+    }
     // Out of the way, so the bot walks its stretch alone.
     let away = open_near(MapId::Crossing, start + Vec2::new(0.0, 6.0));
     for _ in 0..5 {
         place(&mut p.server, 1, away);
         p.update();
     }
-    p.ask(RoomRequest::PlaceBot);
+    p.ask(RoomRequest::PlaceBot(take));
     let bot = |p: &mut Party| {
         let world = p.server.world_mut();
         world
@@ -694,6 +712,102 @@ fn practice_places_three_slow_zombies() {
     assert!(nearer(&moved) < nearer(&placed), "they didn't come for us: {placed:?} -> {moved:?}");
 }
 
+/// A monster whose prey is up on something with no way up on foot climbs to it: up the face of
+/// it, its feet rising, till it stands up there by its prey.
+#[test]
+fn a_monster_climbs_to_prey_up_on_a_roof() {
+    use arena_shared::map::Map;
+    let mut p = Party::new(5908, "revenant", false);
+    p.ask(RoomRequest::QuickJoin("Waves 3".into()));
+    p.until(Duration::from_secs(10), "in the run", |p| p.satchel().is_some_and(|s| s.gold > 0));
+    let map = p.room().expect("in a room").map.map();
+    // Somewhere to be up on, out of a monster's reach from the ground, with open ground by it
+    // for the monster.
+    let (perch, top, ground) = map
+        .tiles()
+        .filter_map(|(t, _)| {
+            let perch = Map::center(t);
+            let top = map.surface_at(perch, f32::INFINITY);
+            let high = top.is_finite() && top > map.height_at(perch) + 3.0 && !map.on_foot(perch, top);
+            let ground = map.nearest_walkable(t, 3).map(Map::center)?;
+            high.then_some((perch, top, ground))
+        })
+        .next()
+        .expect("something to be up on");
+    p.ask(RoomRequest::Ready(true));
+    let monsters = |p: &mut Party| {
+        let world = p.server.world_mut();
+        world.query::<(Entity, &Team, &Health)>().iter(world).filter(|(_, t, h)| t.0 == ZOMBIES && h.alive()).map(|(e, ..)| e).collect::<Vec<_>>()
+    };
+    // One that strikes: one that shoots hangs on the way up for as long as it has a shot, and
+    // which kinds a wave brings is down to chance.
+    let striker = |p: &mut Party| monsters(p).into_iter().find(|m| p.server.world().get::<ClassId>(*m).is_some_and(|class| class.def().attack.kind.shot().is_none()));
+    p.until(Duration::from_secs(40), "a monster that strikes about", |p| striker(p).is_some());
+    let monster = striker(&mut p).unwrap();
+    p.server.world_mut().entity_mut(monster).get_mut::<Pos>().unwrap().0 = ground;
+    // Us up there, out of harm's way; the rest of the wave held where it is.
+    let hold = |p: &mut Party| {
+        for other in monsters(p).into_iter().filter(|other| *other != monster) {
+            p.server.world_mut().entity_mut(other).get_mut::<Chilled>().unwrap().rooted = Span { from: 0, until: u32::MAX };
+        }
+        let world = p.server.world_mut();
+        for (id, mut pos, mut motion, mut health, max) in world.query::<(&PlayerId, &mut Pos, &mut Motion, &mut Health, &MaxHealth)>().iter_mut(world) {
+            if id.0 == peer(1) {
+                (pos.0, *motion, health.0) = (perch, Motion { height: top, ..default() }, max.0);
+            }
+        }
+    };
+    let mut on_the_face = false;
+    p.until(Duration::from_secs(30), "the monster up there with us", |p| {
+        hold(p);
+        let world = p.server.world();
+        let (Some(at), Some(motion)) = (world.get::<Pos>(monster), world.get::<Motion>(monster)) else { panic!("the monster gone") };
+        on_the_face |= motion.height > map.height_at(at.0) + 0.5 && motion.height < top - 0.5;
+        at.0.distance(perch) <= 1.2 && motion.height >= top - 0.45
+    });
+    assert!(on_the_face, "it got up there without climbing the face of it");
+}
+
+/// Practice's zombies think as the waves' monsters do: one whose prey is up on a roof climbs
+/// to it.
+#[test]
+fn a_practice_zombie_climbs_to_us_up_on_a_roof() {
+    use arena_shared::map::Map;
+    let map = MapId::Crossing.map();
+    let (perch, top, ground) = map
+        .tiles()
+        .filter_map(|(t, _)| {
+            let perch = Map::center(t);
+            let top = map.surface_at(perch, f32::INFINITY);
+            let high = top.is_finite() && top > map.height_at(perch) + 3.0 && !map.on_foot(perch, top);
+            let ground = map.nearest_walkable(t, 3).map(Map::center)?;
+            high.then_some((perch, top, ground))
+        })
+        .next()
+        .expect("something to be up on");
+    let mut p = Party::new(5909, "revenant", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && player::<Health>(&mut p.server, 1).is_some());
+    let up_there = |p: &mut Party| {
+        let world = p.server.world_mut();
+        for (id, mut pos, mut motion) in world.query::<(&PlayerId, &mut Pos, &mut Motion)>().iter_mut(world) {
+            if id.0 == peer(1) {
+                (pos.0, *motion) = (perch, Motion { height: top, ..default() });
+            }
+        }
+    };
+    for _ in 0..5 {
+        up_there(&mut p);
+        p.update();
+    }
+    p.ask(RoomRequest::PlaceZombies { at: ground, count: 1 });
+    p.until(Duration::from_secs(30), "the zombie up there with us", |p| {
+        up_there(p);
+        let world = p.server.world_mut();
+        world.query::<(&Team, &Pos, &Motion)>().iter(world).any(|(t, at, motion)| t.0 == ZOMBIES && at.0.distance(perch) <= 1.2 && motion.height >= top - 0.45)
+    });
+}
+
 /// Practice's horde: fifty slow zombies at once, in rows where asked, none on top of another nor
 /// of us; another asked for there goes round the first.
 #[test]
@@ -722,6 +836,30 @@ fn practice_places_a_horde_of_slow_zombies() {
     let apart = placed.iter().enumerate().flat_map(|(i, a)| placed[i + 1..].iter().map(move |b| a.distance(*b))).fold(f32::MAX, f32::min);
     assert!(apart > 0.5, "the second horde on the first: {apart} m apart");
     assert!(placed.iter().all(|z| z.distance(me) > 0.5), "one on top of us: {placed:?}");
+}
+
+/// Practice places no more zombies than a room holds: two hordes asked for one after the other
+/// come to the most there may be, the second cut short, and none come of a third.
+#[test]
+fn practice_places_no_more_zombies_than_a_room_holds() {
+    let mut p = Party::new(5852, "revenant", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && player::<Health>(&mut p.server, 1).is_some());
+    let shop = MapId::Crossing.map().shop.unwrap();
+    let me = open_near(MapId::Crossing, shop + Vec2::new(-1.0, 0.0));
+    let at = open_near(MapId::Crossing, me + Vec2::new(0.0, -12.0));
+    place(&mut p.server, 1, me);
+    let zombies = |p: &mut Party| {
+        let world = p.server.world_mut();
+        world.query::<&Team>().iter(world).filter(|t| t.0 == ZOMBIES).count()
+    };
+    p.ask(RoomRequest::PlaceZombies { at, count: 120 });
+    p.ask(RoomRequest::PlaceZombies { at, count: 120 });
+    p.until(Duration::from_secs(5), "a room's worth of zombies", |p| zombies(p) == 200);
+    p.ask(RoomRequest::PlaceZombies { at, count: 10 });
+    let end = Instant::now() + Duration::from_millis(500);
+    p.until(Duration::from_secs(2), "a while gone by", |_| Instant::now() >= end);
+    assert_eq!(zombies(&mut p), 200, "more than a room holds");
 }
 
 /// In practice the shop sets our attack speed: an attack started after starts that much faster
@@ -849,9 +987,9 @@ fn a_fury_stone_quickens_attacks_only() {
     });
     let now = p.server.world().resource::<lightyear::prelude::LocalTimeline>().tick().0;
     let fury = player::<Fury>(&mut p.server, 1).unwrap();
-    assert!(fury.0.at(now as f32) > 0.2, "barely any rush: {fury:?}");
+    assert!(fury.0.at(now as TickTime) > 0.2, "barely any rush: {fury:?}");
     assert_eq!(player::<Hasted>(&mut p.server, 1).unwrap().speed_factor(now), 1.0, "it hasted walking");
-    assert_eq!(player::<Frenzy>(&mut p.server, 1).unwrap().at(now as f32), 0.0, "it frenzied");
+    assert_eq!(player::<Frenzy>(&mut p.server, 1).unwrap().at(now as TickTime), 0.0, "it frenzied");
 }
 
 /// Everyone ready brings the wave on soon; someone no longer ready gives the shop its time back.
@@ -876,6 +1014,45 @@ fn unreadying_gives_the_shop_its_time_back() {
         p.update();
     }
     assert!(secs(&p).is_some(), "the wave came anyway");
+}
+
+/// A run of one's own is made before its player has picked who to play: the first shop's time
+/// waits for them, and runs from when they're in. Whole: saying ready while still picking doesn't
+/// count, so the wave doesn't come right as they get in.
+#[test]
+fn the_first_shop_waits_for_a_fighter() {
+    let server = start_server(5911, |_| {});
+    let client = start_guest_with(1, 5911, "revenant", |client| {
+        client.insert_resource(ChosenClass(None));
+    });
+    let mut p = Party { server, client };
+    p.until(Duration::from_secs(15), "welcomed", |p| p.client.world().get_resource::<Guest>().is_some());
+    p.ask(RoomRequest::PlaySolo);
+    p.until(Duration::from_secs(5), "in the run", |p| p.run().is_some());
+    let secs = |p: &Party| match p.run().map(|r| r.phase) {
+        Some(Phase::Shop { secs_left }) => Some(secs_left),
+        _ => None,
+    };
+    let open = secs(&p).expect("it opens with the shop");
+    // Still picking: the shop's time stands, and ready isn't taken from one not in the arena.
+    p.ask(RoomRequest::Ready(true));
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        p.update();
+    }
+    assert!(player::<Health>(&mut p.server, 1).is_none(), "a fighter with no class picked");
+    assert_eq!(secs(&p), Some(open), "the shop's time ran with no one in");
+    assert_eq!(notice(&p).as_deref(), Some("You're not in the arena"));
+    assert!(p.run().unwrap().ready.is_empty(), "ready with no fighter in the arena");
+    // Picked and in: it runs from there.
+    p.client.world_mut().resource_mut::<ChosenClass>().0 = Some(class_id("revenant"));
+    p.until(Duration::from_secs(10), "in the arena", |p| player::<Health>(&mut p.server, 1).is_some());
+    p.until(Duration::from_secs(5), "the shop's time running", |p| secs(p).is_some_and(|s| s < open));
+    let left = secs(&p).unwrap();
+    assert!(left + 2 >= open, "the shop's time didn't run from the fighter coming in: {left}s of {open}s");
+    // In the arena, ready counts: the wave comes soon.
+    p.ask(RoomRequest::Ready(true));
+    p.until(Duration::from_secs(3), "soon", |p| secs(p).is_some_and(|s| s <= 3));
 }
 
 /// With no team (practice), your own decoy is still yours: your kegs go for the dummy, never it.
@@ -933,6 +1110,20 @@ fn a_run_left_under_way_makes_the_leaderboards() {
     let mut p = Party::new(5900, "revenant", false);
     let boards = |p: &Party| p.client.world().resource::<arena_client::rooms::Leaderboards>().0.clone();
     assert!(boards(&p).is_empty(), "a fresh server has no runs on record");
+    // Left in its first wave, the run is one given up too soon to rank (`LeaderboardFrom`): nothing.
+    p.ask(RoomRequest::QuickJoin("Waves".into()));
+    p.until(Duration::from_secs(10), "in the run", |p| p.run().is_some());
+    p.ask(RoomRequest::Ready(true));
+    p.until(Duration::from_secs(10), "the wave comes", |p| p.run().is_some_and(|r| r.phase == Phase::Fight));
+    p.ask(RoomRequest::Leave);
+    p.until(Duration::from_secs(5), "out of the run", |p| p.run().is_none());
+    let end = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < end {
+        p.update();
+    }
+    assert!(boards(&p).is_empty(), "a run left in its first wave is on the boards");
+    // The rest with the boards open from the first wave (this doesn't fight to the third).
+    p.server.world_mut().resource_mut::<arena_server::rooms::Lobby>().leaderboard_from.0 = 1;
     p.ask(RoomRequest::QuickJoin("Waves".into()));
     p.until(Duration::from_secs(10), "in the run", |p| p.run().is_some());
     p.ask(RoomRequest::Ready(true));
@@ -956,4 +1147,195 @@ fn a_run_left_under_way_makes_the_leaderboards() {
         p.update();
     }
     assert_eq!(boards(&p)[0].party[0].0, "Tester");
+}
+
+/// A lobby's lost run shows its end a while, then everyone is back in the lobby: the room not
+/// started, no run, no one ready, the fighters and monsters gone (the merchant stays). The
+/// leader starts again, into a fresh run with a fresh satchel.
+#[test]
+fn a_lobbys_lost_run_ends_back_in_the_lobby() {
+    let mut p = Party::new(5853, "javelinist", false);
+    p.ask(RoomRequest::Create { name: "Waves".into(), mode: Mode::Waves, map: MapId::Hold, password: None });
+    p.until(Duration::from_secs(5), "in the room", |p| p.room().is_some());
+    p.ask(RoomRequest::Ready(true));
+    p.until(Duration::from_secs(5), "ready in the lobby", |p| p.room().is_some_and(|r| r.members[0].ready));
+    p.ask(RoomRequest::Start);
+    p.until(Duration::from_secs(10), "in the arena with gold", |p| p.satchel().is_some_and(|s| s.gold > 0));
+    let fresh = p.satchel().unwrap();
+    p.to_the_shop();
+    p.ask(RoomRequest::Buy(Item::StormCoil));
+    p.until(Duration::from_secs(3), "bought", |p| p.satchel().is_some_and(|s| s.level(Item::StormCoil) == 1));
+    p.ask(RoomRequest::Ready(true));
+    p.until(Duration::from_secs(8), "the wave comes", |p| p.run().is_some_and(|r| r.phase == Phase::Fight));
+    // On its last breath, put by the first monster out: the first blow brings it down, and the
+    // run with it.
+    let mut met = false;
+    p.until(Duration::from_secs(90), "the run lost", |p| {
+        let world = p.server.world_mut();
+        let monster = world.query::<(&Team, &Pos)>().iter(world).find(|(team, _)| team.0 == ZOMBIES).map(|(_, pos)| pos.0);
+        for (id, mut health, mut pos) in world.query::<(&PlayerId, &mut Health, &mut Pos)>().iter_mut(world) {
+            if id.0 == peer(1) && health.0 > 1 {
+                health.0 = 1;
+            }
+            if id.0 == peer(1)
+                && !met
+                && let Some(monster) = monster
+            {
+                pos.0 = open_near(MapId::Hold, monster);
+                met = true;
+            }
+        }
+        p.run().is_some_and(|r| matches!(r.phase, Phase::Over { .. }))
+    });
+    assert!(p.room().unwrap().started, "the end is shown before the lobby");
+    p.until(Duration::from_secs(15), "back in the lobby", |p| p.room().is_some_and(|r| !r.started));
+    let room = p.room().unwrap();
+    assert!(room.run.is_none(), "the lost run is still the room's: {:?}", room.run);
+    assert!(!room.members[0].ready && !room.members[0].in_arena, "still ready or in the arena: {:?}", room.members[0]);
+    assert!(player::<Health>(&mut p.server, 1).is_none(), "our fighter is still in the arena");
+    let world = p.server.world_mut();
+    let fighters = world.query_filtered::<(), (With<PlayerId>, Without<Shopkeeper>)>().iter(world).count();
+    let shots = world.query_filtered::<(), With<Projectile>>().iter(world).count();
+    assert_eq!((fighters, shots), (0, 0), "fighters or shots left in the arena");
+    assert!(merchant_out(&mut p.server), "the merchant went with the match");
+    // Again: a new run from the first wave, with what a run starts with and nothing bought before.
+    p.ask(RoomRequest::Start);
+    p.until(Duration::from_secs(10), "in the arena again, with a fresh satchel", |p| p.room().is_some_and(|r| r.started) && p.satchel() == Some(fresh));
+    let run = p.run().expect("a run");
+    assert_eq!(run.wave, 1);
+    assert!(matches!(run.phase, Phase::Shop { .. }), "it opens with the shop: {:?}", run.phase);
+}
+
+/// A map changed with a fighter in (practice): until it's placed on the new one it stands where
+/// it stood on the old, and that being by the new map's merchant gets it no trade. A trade asked
+/// for along with the change is turned down.
+#[test]
+fn no_trading_from_where_we_stood_on_the_last_map() {
+    let mut p = Party::new(5914, "javelinist", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && p.satchel().is_some());
+    // Where the hold's merchant will be, while still on the crossing.
+    let hold = MapId::Hold.map();
+    let spot = hold.shop.expect("the hold has a merchant") + hold.shop_faces * 1.5;
+    for _ in 0..5 {
+        place(&mut p.server, 1, spot);
+        p.update();
+    }
+    p.ask(RoomRequest::SetMap(MapId::Hold));
+    p.ask(RoomRequest::Buy(Item::EchoStone));
+    p.until(Duration::from_secs(5), "on the hold, the trade answered", |p| {
+        if p.room().is_some_and(|r| r.map == MapId::Crossing) {
+            place(&mut p.server, 1, spot);
+        }
+        p.room().is_some_and(|r| r.map == MapId::Hold) && (notice(p).is_some() || p.satchel().is_some_and(|s| s.level(Item::EchoStone) > 0))
+    });
+    let end = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < end {
+        p.update();
+    }
+    assert_eq!(p.satchel().unwrap().level(Item::EchoStone), 0, "traded from where we stood on the last map");
+    assert_eq!(notice(&p).as_deref(), Some("You've only just got here"));
+    // Placed, and walked up to the merchant: trading as ever.
+    p.to_the_shop();
+    p.ask(RoomRequest::Buy(Item::EchoStone));
+    p.until(Duration::from_secs(3), "given the echo stone", |p| p.satchel().is_some_and(|s| s.level(Item::EchoStone) == 1));
+}
+
+/// Monsters standing in waded water are moved as on open ground: two put on one spot in it are
+/// nudged apart, and a javelin's hit knocks one back, neither out of the water.
+#[test]
+fn monsters_in_waded_water_spread_out_and_are_knocked_back() {
+    use arena_shared::map::{Map, Tile};
+    let map = MapId::Crossing.map();
+    assert!(map.wades, "the Crossing's water isn't waded");
+    // Water with water all round it (whoever is moved a little there is still in it), and a
+    // spot a throw away to hit it from, as deep in the water (a level throw from the bank
+    // would fly over one standing down in it), nothing between.
+    let water = |t: IVec2| map.get(t) == Tile::Water && map.routable(t);
+    let ways = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y];
+    let (pool, me, way) = map
+        .tiles()
+        .filter(|&(t, _)| (-1..=1).all(|dy| (-1..=1).all(|dx| water(t + IVec2::new(dx, dy)))))
+        .find_map(|(t, _)| {
+            let pool = Map::center(t);
+            ways.into_iter().find_map(|way| {
+                let me = pool - way * 3.0;
+                let level = water(Map::tile_of(me)) && (map.height_at(me) - map.height_at(pool)).abs() < 0.1;
+                (level && map.shot_clear((me, map.height_at(me)), (pool, map.height_at(pool)))).then_some((pool, me, way))
+            })
+        })
+        .expect("water to stand monsters in, and somewhere to hit them from");
+    let mut p = Party::new(5915, "javelinist", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && player::<Health>(&mut p.server, 1).is_some());
+    // Two zombies, placed well away from the throw's line, then stood in the water on one spot.
+    let aside = map
+        .tiles()
+        .map(|(t, _)| Map::center(t))
+        .find(|at| map.walkable_at(*at) && (*at - me).dot(way).abs() > 12.0 && (*at - me).perp_dot(way).abs() > 6.0)
+        .expect("open ground off the throw's line");
+    p.ask(RoomRequest::PlaceZombies { at: aside, count: 2 });
+    let zombies = |p: &mut Party| {
+        let world = p.server.world_mut();
+        world.query::<(Entity, &Team)>().iter(world).filter(|(_, t)| t.0 == ZOMBIES).map(|(e, _)| e).collect::<Vec<_>>()
+    };
+    p.until(Duration::from_secs(3), "two zombies", |p| zombies(p).len() == 2);
+    let zombies = zombies(&mut p);
+    // Frozen to the spot (they don't walk, but what moves them still does), and kept whole.
+    let stand = |p: &mut Party, put: &[(Entity, Vec2)]| {
+        let world = p.server.world_mut();
+        for zombie in &zombies {
+            let mut z = world.entity_mut(*zombie);
+            z.get_mut::<Chilled>().unwrap().rooted = Span { from: 0, until: u32::MAX };
+            let max = z.get::<MaxHealth>().unwrap().0;
+            z.get_mut::<Health>().unwrap().0 = max;
+        }
+        for (zombie, at) in put {
+            world.entity_mut(*zombie).get_mut::<Pos>().unwrap().0 = *at;
+        }
+        place(&mut p.server, 1, me);
+    };
+    let at = |p: &mut Party, zombie: Entity| p.server.world().get::<Pos>(zombie).unwrap().0;
+    for _ in 0..10 {
+        stand(&mut p, &[(zombies[0], pool), (zombies[1], pool)]);
+        p.update();
+    }
+    p.until(Duration::from_secs(5), "the two nudged apart", |p| {
+        stand(p, &[]);
+        at(p, zombies[0]).distance(at(p, zombies[1])) > 0.4
+    });
+    for zombie in &zombies {
+        assert!(water(Map::tile_of(at(&mut p, *zombie))), "nudged out of the water: {}", at(&mut p, *zombie));
+    }
+    // One alone in the water, the other back out of the way: our javelin knocks it back along
+    // its flight.
+    for _ in 0..30 {
+        stand(&mut p, &[(zombies[0], pool), (zombies[1], aside)]);
+        p.update();
+    }
+    p.until(Duration::from_secs(8), "the one in the water knocked back", |p| {
+        stand(p, &[]);
+        // Fire is a click the server uses up: keep clicking until the throw goes off.
+        set_input(&mut p.client, PlayerInput { aim: way, fire: true, ..default() });
+        (at(p, zombies[0]) - pool).dot(way) > 0.2
+    });
+    set_input(&mut p.client, PlayerInput::default());
+    let pushed = at(&mut p, zombies[0]);
+    assert!(water(Map::tile_of(pushed)), "knocked out of the water: {pushed}");
+}
+
+/// A fighter spawned in the frame a trade is asked for (a class tried on in practice) stands
+/// where it's spawned till it's placed, which on the crossing is by the merchant: no trade from
+/// there.
+#[test]
+fn no_trading_before_a_fresh_fighter_is_placed() {
+    let mut p = Party::new(5916, "javelinist", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && p.satchel().is_some());
+    p.client.world_mut().resource_mut::<ChosenClass>().0 = Some(class_id("revenant"));
+    p.ask(RoomRequest::Buy(Item::EchoStone));
+    p.until(Duration::from_secs(5), "the trade answered", |p| notice(p).is_some() || p.satchel().is_some_and(|s| s.level(Item::EchoStone) > 0));
+    assert_eq!(notice(&p).as_deref(), Some("You've only just got here"));
+    p.until(Duration::from_secs(5), "the revenant in", |p| player::<ClassId>(&mut p.server, 1) == Some(class_id("revenant")));
+    assert_eq!(p.satchel().map_or(0, |s| s.level(Item::EchoStone)), 0, "traded before being placed");
 }

@@ -12,7 +12,7 @@
 use arena_shared::classes::ClassId;
 use arena_shared::config::{ACTION_LOOK_HEIGHT, ACTION_SHOULDER};
 use arena_shared::protocol::{Motion, PlayerId};
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::{AccumulatedMouseScroll, MouseMotion, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
 
@@ -33,8 +33,10 @@ const PITCH_RANGE: (f32, f32) = (-0.35, 1.1);
 const FIRST_PERSON_PITCH: (f32, f32) = (-1.3, 1.3);
 /// At the usual sensitivity (`Settings::sensitivity` scales it).
 const TURN_SPEED: f32 = 0.005;
-/// A mouse movement bigger than this in one frame (pixels) is no hand's: the browser's pointer
-/// lock throws one now and then on a fast swing, and taking it would spin the camera round.
+/// A single mouse movement bigger than this (pixels) is no hand's: the browser's pointer lock
+/// throws one now and then on a fast swing, and taking it would spin the camera round. Each
+/// movement is judged on its own, not a frame's worth of them together: a long frame gathers a
+/// fast turn's many small movements, which add up to more than this and are all the hand's.
 const MOUSE_GLITCH_PX: f32 = 300.0;
 const KEY_TURN: f32 = 2.0;
 const KEY_ZOOM: f32 = 4.0;
@@ -46,6 +48,10 @@ const START_DISTANCE: f32 = 4.4;
 const START_PITCH: f32 = 0.1;
 const FOV: f32 = 1.05;
 const WALL_MARGIN: f32 = 0.45;
+/// How close (meters) the camera comes to where it looks when something behind you leaves no
+/// more room: closer than the wheel zooms in, which is as near as you'd choose to be, so that it
+/// stays this side of a wall at your back and never looks from inside or beyond it.
+const CRAMPED_DISTANCE: f32 = 0.2;
 /// How many times the camera halves its search for the nearest thing hiding where it looks.
 const HIDDEN_HALVINGS: u32 = 10;
 /// How far the camera keeps above the ground under it (meters), backing in toward you off a
@@ -259,16 +265,31 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraMode>();
         app.init_resource::<Shake>();
-        app.add_systems(Update, shake_camera.in_set(CameraMoves).after(CameraControl));
+        app.init_resource::<HandMotion>();
+        // Every frame, whether the camera's controls run or not: a reader left idle while they're
+        // held off (the menu open, the lobby) would hand them what the mouse did meanwhile. The
+        // lobby's stage camera turns by it too (`lobby::stage`).
+        app.add_systems(Update, gather_hand_motion.before(CameraMoves));
+        // In the game only: what's left of a shake as it's left doesn't shake the lobby.
+        app.add_systems(Update, shake_camera.in_set(CameraMoves).after(CameraControl).run_if(in_state(crate::rooms::Screen::InGame)));
         app.configure_sets(
             Update,
             (CameraMoves.after(crate::rig::Posing), CameraControl.in_set(CameraMoves), CameraPlaced.after(CameraMoves)),
         );
         app.add_systems(Startup, (spawn_camera, cluster_on_cpu));
         app.add_systems(Update, place_camera.after(CameraMoves).before(CameraPlaced));
-        app.add_systems(OnEnter(crate::rooms::Screen::InGame), wide_lens);
+        app.add_systems(OnEnter(crate::rooms::Screen::InGame), (wide_lens, still_camera));
+        app.add_systems(OnExit(crate::rooms::Screen::InGame), free_cursor);
         app.add_systems(Update, (next_fighter, first_person, follow_camera).chain().in_set(CameraControl));
     }
+}
+
+/// This frame's mouse movement, the browser's stray pointer jumps left out (`MOUSE_GLITCH_PX`).
+#[derive(Resource, Default)]
+pub(crate) struct HandMotion(pub(crate) Vec2);
+
+fn gather_hand_motion(mut motions: MessageReader<MouseMotion>, mut hand: ResMut<HandMotion>) {
+    hand.0 = motions.read().map(|motion| motion.delta).filter(|moved| moved.length() <= MOUSE_GLITCH_PX).sum();
 }
 
 /// Where cameras are moved: the normal controls (`CameraControl`) and the lobby's stage camera.
@@ -354,10 +375,24 @@ fn spawn_camera(mut commands: Commands) {
     ));
 }
 
-/// Into the arena, the camera takes its own lens (the lobby's stage, until the first time in,
-/// has Bevy's default one).
+/// Into the arena, the camera takes its own lens (the lobby's stage takes its own as it opens:
+/// `lobby::open_lobby`).
 fn wide_lens(mut projection: Single<&mut Projection, With<CameraRig>>) {
     **projection = Projection::Perspective(PerspectiveProjection { fov: FOV, ..default() });
+}
+
+/// A game starts with the camera still: a shake from the last one stopped where it was as that
+/// game was left (`shake_camera` runs in the game only).
+fn still_camera(mut shake: ResMut<Shake>) {
+    shake.trauma = 0.0;
+}
+
+/// Leaving the game gives the cursor back, however it was left (through the menu, or sent home
+/// mid-fight): the lobby is worked with it, and the crosshair goes with the hold. A drag under
+/// way is over too, so the next game's first click takes the cursor as any does.
+fn free_cursor(mut mode: ResMut<CameraMode>, mut cursor: Single<&mut CursorOptions>) {
+    mode.unlock(&mut cursor);
+    mode.dragged = 0.0;
 }
 
 fn release_cursor(cursor: &mut CursorOptions) {
@@ -403,7 +438,7 @@ fn follow_camera(
     // Written only on wasm: the browser's own ESC is pressed into it.
     #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))] mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
+    hand: Res<HandMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     hud: Query<
         (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
@@ -454,7 +489,7 @@ fn follow_camera(
     }
     let turn = TURN_SPEED * settings.sensitivity;
     let pitch_range = if mode.first_person { FIRST_PERSON_PITCH } else { PITCH_RANGE };
-    let delta = if motion.delta.length() > MOUSE_GLITCH_PX { Vec2::ZERO } else { motion.delta };
+    let delta = hand.0;
     if mode.locked {
         if delta != Vec2::ZERO {
             mode.orbit.turn(delta * turn, pitch_range);
@@ -465,13 +500,13 @@ fn follow_camera(
     }
     if !mode.locked && mouse.pressed(MouseButton::Right) {
         let was_turning = mode.turning();
-        mode.dragged += motion.delta.length();
+        mode.dragged += delta.length();
         if mode.turning() {
             if !was_turning {
                 cursor.visible = false;
                 cursor.grab_mode = CursorGrabMode::Locked;
             }
-            mode.orbit.turn(motion.delta * turn, pitch_range);
+            mode.orbit.turn(delta * turn, pitch_range);
         }
     }
     if !mode.locked && mouse.just_released(MouseButton::Right) && mode.turning() {
@@ -539,7 +574,8 @@ fn follow_camera(
             let mid = (clear + blocked) / 2.0;
             if hidden(mid) { blocked = mid } else { clear = mid }
         }
-        distance = (clear - WALL_MARGIN).max(DISTANCE_RANGE.0);
+        // Never past where it's clear: a wall nearer than the cramped distance holds it nearer.
+        distance = (clear - WALL_MARGIN).max(CRAMPED_DISTANCE.min(clear / 2.0));
     }
     // Nor into the ground: back from where it looks, the first step down into a hillside stops
     // it short.
@@ -547,7 +583,7 @@ fn follow_camera(
     while back < distance {
         let eye = Orbit { distance: back, ..mode.orbit }.transform(look).translation;
         if eye.y < map.height_at(arena::to_gameplay(eye)) + GROUND_MARGIN {
-            distance = (back - step).max(DISTANCE_RANGE.0);
+            distance = (back - step).max(CRAMPED_DISTANCE);
             break;
         }
         back += step;

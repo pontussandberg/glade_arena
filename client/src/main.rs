@@ -3,6 +3,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use arena_client::{ClientNetPlugin, ClientSettings, render::RenderPlugin};
 use arena_shared::config::*;
 use arena_shared::protocol::ClassId;
+use bevy::ecs::error::{ErrorContext, match_severity};
 use bevy::prelude::*;
 use bevy::winit::WinitSettings;
 use lightyear::prelude::client::ClientPlugins;
@@ -19,6 +20,7 @@ fn main() {
 
     let settings = client_settings();
     let mut app = App::new();
+    app.set_error_handler(soft_commands);
     // `ARENA_BACKGROUND=1` (native): a small window, drawn at a low frame rate, for a bot played
     // beside a client being measured, taking as little of the machine from it as it can.
     #[cfg(not(target_family = "wasm"))]
@@ -172,4 +174,18 @@ fn bot_plays() -> Option<bool> {
     #[cfg(not(target_family = "wasm"))]
     let bot = std::env::var("ARENA_BOT").ok();
     bot.map(|bot| bot == "stand")
+}
+
+/// What a failed command does in the game a player is in: one that would stop the game is said
+/// in the log as a warning instead, and the game goes on. Most are news from the server about
+/// something that has just gone (a fighter removed in the frame its health changed), and
+/// stopping for one ends the player's game. A command error already given a milder level keeps
+/// it, and anything else that fails (a system, an observer) still stops the game, as it would by
+/// default.
+fn soft_commands(error: BevyError, context: ErrorContext) {
+    let error = match (&context, error.severity()) {
+        (ErrorContext::Command { .. }, Severity::Panic) => error.with_severity(Severity::Warning),
+        _ => error,
+    };
+    match_severity(error, context);
 }

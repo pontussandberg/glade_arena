@@ -34,7 +34,7 @@ impl Plugin for WavesPlugin {
         app.add_systems(
             Update,
             (
-                (show_banner, show_boss, show_over, ready_up, leave_when_over).chain(),
+                (show_banner, show_boss, show_over, ready_up.run_if(in_state(crate::rooms::Screen::InGame)), leave_when_over).chain(),
                 (show_satchel, open_shop.before(ready_up), show_shop, trade).chain(),
                 circle_wisps,
                 (name_in_world, place_names).chain(),
@@ -322,7 +322,8 @@ fn show_over(mut commands: Commands, room: Res<CurrentRoom>, banner: Single<(Ent
 }
 
 /// F, or the banner's button, says we're ready for the next wave (or not, again). By the
-/// merchant, F is theirs first (`open_shop`, ordered before this, spends it).
+/// merchant, F is theirs first (`open_shop`, ordered before this, spends it). Only in the arena:
+/// the server takes ready from no one still picking who to play or out in the lobby.
 fn ready_up(
     keys: Res<ButtonInput<KeyCode>>,
     room: Res<CurrentRoom>,
@@ -482,8 +483,8 @@ const INTERACT_AIM: f32 = 0.9;
 /// The merchant is at hand while we're by them and aiming their way; then the hint under the
 /// crosshair shows, and F opens the shop (or shuts it). The cursor follows the frame
 /// (`frames::sync_cursor`). The press is spent, or it would also ready us up (`ready_up`, ordered
-/// after this). Walking off shuts the shop; so do a click on the field (`frames::sync_cursor`) and
-/// ESC (`frames::route_keys`).
+/// after this). Walking off or going down shuts the shop; so do a click on the field
+/// (`frames::sync_cursor`) and ESC (`frames::route_keys`).
 #[allow(clippy::too_many_arguments)]
 fn open_shop(
     room: Res<CurrentRoom>,
@@ -492,10 +493,12 @@ fn open_shop(
     mode: Res<crate::camera::CameraMode>,
     mut open: ResMut<OpenFrame>,
     hint: Single<&mut Node, With<InteractHint>>,
-    me: Query<&Pos, (With<Me>, With<PlayerId>)>,
+    me: Query<(&Pos, Option<&Health>), (With<Me>, With<PlayerId>)>,
     merchant: Query<&Pos, With<Shopkeeper>>,
 ) {
-    let both = if room.shopping() { me.single().ok().zip(merchant.iter().next()) } else { None };
+    // One that's down or dead can't trade (the server turns it away), so the merchant isn't at hand.
+    let me = me.single().ok().filter(|(_, health)| health.is_none_or(|health| health.alive())).map(|(pos, _)| pos);
+    let both = if room.shopping() { me.zip(merchant.iter().next()) } else { None };
     let (near, facing) = both.map_or((false, false), |(me, merchant)| {
         (me.distance(merchant.0) <= SHOP_RADIUS, (merchant.0 - me.0).normalize_or_zero().dot(mode.forward()) >= INTERACT_AIM)
     });
@@ -789,7 +792,7 @@ fn circle_wisps(
         for (n, wisp) in wisps.0.iter().enumerate() {
             if let Ok(mut transform) = transforms.get_mut(*wisp) {
                 let at = pos.0 + items::wisp_offset(now, n as u32, count, orbit);
-                let bob = 0.15 * (now * 0.3 + n as f32).sin();
+                let bob = 0.15 * ((now * 0.3).rem_euclid(std::f64::consts::TAU) as f32 + n as f32).sin();
                 transform.translation = to_world(at, 1.1 + bob);
                 if wake {
                     crate::fx::wisp_wake(&mut commands, &art, time.elapsed_secs(), transform.translation);

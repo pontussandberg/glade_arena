@@ -236,6 +236,7 @@ impl Plugin for ClientNetPlugin {
             commands.trigger(Connect { entity: client.into_inner() });
         });
 
+        app.add_systems(Update, connect_again);
         app.add_observer(mark_controlled_player);
         app.configure_sets(Update, SendCommands.after(PlayerControls));
         app.init_resource::<WalkWhenOrdered>();
@@ -246,6 +247,42 @@ impl Plugin for ClientNetPlugin {
         app.init_resource::<WalkSchedule>();
         app.add_systems(Update, (forget_walk_on_attack, send_commands).chain().in_set(SendCommands));
         app.add_systems(Update, fake_latency.run_if(resource_changed::<FakeLatency>));
+    }
+}
+
+/// How often a client that was cut off tries the server again, and for how long: a little longer
+/// than the server keeps a dropped player's place in a match (`rooms::HELD_FOR` there), so a
+/// short loss of the connection costs a pause, not the match.
+const CONNECT_AGAIN_EVERY: Duration = Duration::from_secs(2);
+const CONNECT_AGAIN_FOR: Duration = Duration::from_secs(50);
+
+/// Cut off from a server we'd been connected to, we try it again every so often for a while. We
+/// come back as who we were (the same client id), and into our place if it was held. One we
+/// never reached isn't tried again: that's the page failing to start, said as such. Nor one
+/// that turned us away (`rooms::TurnedAway`): it would only do so again.
+fn connect_again(
+    time: Res<Time<Real>>,
+    turned_away: Res<rooms::TurnedAway>,
+    client: Query<(Entity, Has<Connected>, Has<Connecting>), With<Client>>,
+    mut reached: Local<bool>,
+    mut lost_at: Local<Option<Duration>>,
+    mut next: Local<Duration>,
+    mut commands: Commands,
+) {
+    let Ok((client, connected, connecting)) = client.single() else { return };
+    let now = time.elapsed();
+    if connected {
+        (*reached, *lost_at) = (true, None);
+        return;
+    }
+    if !*reached || connecting || turned_away.0.is_some() {
+        return;
+    }
+    let lost = *lost_at.get_or_insert(now);
+    if now.saturating_sub(lost) <= CONNECT_AGAIN_FOR && now >= *next {
+        *next = now + CONNECT_AGAIN_EVERY;
+        info!("cut off from the server: connecting again");
+        commands.trigger(Connect { entity: client });
     }
 }
 
@@ -310,6 +347,8 @@ struct Sent {
     attack_at: Duration,
     walk_at: Duration,
     aim_at: Duration,
+    /// The fighter all that was told of: a new one has been told nothing.
+    fighter: Option<Entity>,
 }
 
 /// Sends the server what changed in `DesiredInput`: a new destination, a stop, walking keys, an
@@ -321,14 +360,25 @@ fn send_commands(
     mut desired: ResMut<DesiredInput>,
     mut walk_when_ordered: ResMut<WalkWhenOrdered>,
     mut stop: ResMut<StopWalking>,
-    me: Query<Option<&AttackState>, With<Me>>,
+    me: Query<(Entity, Option<&AttackState>), With<Me>>,
     mut client: Query<&mut MessageSender<PlayerCommand>, (With<Client>, With<Connected>)>,
     mut sent: Local<Sent>,
     #[cfg(feature = "render")] mode: Option<Res<crate::camera::CameraMode>>,
     (mut sent_walks, mut sent_draws, mut sent_attacks, mut sent_jumps): (ResMut<SentWalks>, ResMut<SentDraws>, ResMut<SentAttacks>, ResMut<SentJumps>),
-    schedule: Res<WalkSchedule>,
+    (schedule, screen): (Res<WalkSchedule>, Res<State<rooms::Screen>>),
 ) {
-    let (Ok(mut sender), Ok(attack)) = (client.single_mut(), me.single()) else {
+    // Out in the room's lobby with our fighter left standing in the match: it takes no orders
+    // there, so none are sent, and what we count as sent starts over for when we're back in
+    // (keys held then are sent again).
+    if *screen.get() != rooms::Screen::InGame && !me.is_empty() {
+        *sent = Sent::default();
+        sent_walks.0.clear();
+        sent_draws.0.clear();
+        sent_attacks.0.clear();
+        sent_jumps.0.clear();
+        return;
+    }
+    let (Ok(mut sender), Ok((fighter, attack))) = (client.single_mut(), me.single()) else {
         *sent = Sent::default();
         sent_walks.0.clear();
         sent_draws.0.clear();
@@ -339,6 +389,20 @@ fn send_commands(
         stop.0 = false;
         return;
     };
+    // Another fighter than the one we last sent for, with no frame without one between (a class
+    // picked again in practice swaps ours for a new one): the new one's server side starts with
+    // nothing held, so what we count as sent starts over, and keys still down are sent again. A
+    // destination doesn't carry over, as above.
+    if sent.fighter != Some(fighter) {
+        if sent.fighter.is_some() {
+            desired.0.move_to = None;
+        }
+        *sent = Sent { fighter: Some(fighter), ..default() };
+        sent_walks.0.clear();
+        sent_draws.0.clear();
+        sent_attacks.0.clear();
+        sent_jumps.0.clear();
+    }
     let mut send = |command| sender.send::<Reliable>(command);
     let input = desired.0;
     let now = time.elapsed();

@@ -587,8 +587,8 @@ pub(crate) enum Sparkle {
     Burn,
 }
 
-/// One bit of `sparkle` off a pickup floating at `at` (its middle, in the world), the `k`th (for
-/// where and how).
+/// One bit of `sparkle` off what's at `at` in the world (a floating pickup's middle; for `Burn`,
+/// the burning one's feet), the `k`th (for where and how).
 pub(crate) fn sparkle(commands: &mut Commands, art: &FxArt, now: f32, at: Vec3, sparkle: Sparkle, k: u32) {
     let r = |n: u32| crate::swish::noise(k, n);
     let round = |n: u32, out: f32| {
@@ -610,7 +610,7 @@ pub(crate) fn sparkle(commands: &mut Commands, art: &FxArt, now: f32, at: Vec3, 
             (art.glint.clone(), Part::new(now, [0.03, 0.05, 0.18], Ink::Spark, from).size(0.3 + 0.2 * r(3)).facing(r(4) * std::f32::consts::TAU).grow(0.3).shrink(0.2).spin(6.0))
         }
         Sparkle::Burn => {
-            let from = at.with_y(0.05) + round(1, 0.3 * r(2).sqrt());
+            let from = at + Vec3::Y * 0.05 + round(1, 0.3 * r(2).sqrt());
             let rise = Motion::Thrown { velocity: Vec3::Y * (0.8 + 0.5 * r(3)), gravity: -0.2, tumble: Vec3::ZERO };
             put(commands, &art.mote, Part::new(now, [0.05, 0.3, 0.7], Ink::PoisonLight, from + Vec3::Y * 0.2).size(0.04 + 0.03 * r(5)).motion(rise).flicker(0.4).shrink(0.3));
             // The tongue lies along +X: stood up, leaning a little.
@@ -632,6 +632,6 @@ fn secs(ticks: f32) -> f32 {
 }
 
 /// The clock effects are timed on: the timeline others' fighters are drawn on.
-pub(crate) fn fx_now(clock: &AttackClock) -> f32 {
+pub(crate) fn fx_now(clock: &AttackClock) -> TickTime {
     clock.now(false)
 }

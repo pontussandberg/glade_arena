@@ -168,7 +168,7 @@ pub(super) fn damage(
         } else {
             debug!(target: "arena_server", killer = ?by, victim = ?id, with, "kill");
         }
-        commands.entity(player).insert(Dead { respawn_at: now + RESPAWN_TICKS, placed: false, killer: by });
+        commands.entity(player).try_insert(Dead { respawn_at: now + RESPAWN_TICKS, placed: false, killer: by });
     }
     log.0.push(Landed { attacker: by, class, side, victim: player, victim_id: id, at, amount, killed, source, primed: blow.sure_crit, shot });
 }
@@ -350,7 +350,7 @@ pub(super) fn attack(
         }
         // A frenzy (or a fury stone's rush, or practice's set speed) speeds up the attack it
         // starts, all through.
-        let haste = attack_haste(now.0 as f32, (Some(frenzy), fury, practice));
+        let haste = attack_haste(now.0 as TickTime, (Some(frenzy), fury, practice));
         let next = sim::start_attack_hasted(now.0, *class, &input, next, haste);
         if next.swing.is_some_and(|w| w.started_at == now.0) {
             input.move_to = None;
@@ -373,12 +373,14 @@ pub(crate) struct Shoved {
 pub(crate) const KNOCKBACK: f32 = 0.55;
 const SHOVE_SPEED: f32 = 7.0;
 
-/// The knocked back slide, a step a tick, until it's gone its way or meets a wall.
-pub(super) fn shove(mut commands: Commands, lobby: Res<Lobby>, mut shoved: Query<(Entity, &mut Pos, &InRoom, &mut Shoved)>) {
-    for (entity, mut pos, room, mut shove) in &mut shoved {
+/// The knocked back slide, a step a tick, until it's gone its way or meets a wall: each step
+/// one it could walk from as high as its feet are (`Map::line_walkable_at`), so it slides
+/// wading and up on a roof as on open ground, and off a roof's edge, to fall from there.
+pub(super) fn shove(mut commands: Commands, lobby: Res<Lobby>, mut shoved: Query<(Entity, &mut Pos, &Motion, &InRoom, &mut Shoved)>) {
+    for (entity, mut pos, motion, room, mut shove) in &mut shoved {
         let step = shove.left.min(SHOVE_SPEED * TICK_DT);
         let next = pos.0 + shove.dir * step;
-        if lobby.map(room).line_walkable(pos.0, next) {
+        if lobby.map(room).shove_walkable_at(pos.0, next, motion.height) {
             pos.0 = next;
             shove.left -= step;
         } else {
@@ -421,7 +423,8 @@ pub(super) fn burn_rifts(
         let Some((entity, side)) = targets.iter().find(|(_, id, ..)| id.0 == owner).map(|(e, _, (room, team), ..)| (e, (*room, *team))) else { continue };
         let Ok(class) = classes.get(entity).copied() else { continue };
         let theirs: Vec<sim::Rift> = rifts.0.iter().filter(|(room, rift)| *room == side.0 && rift.owner == owner && rift.until > now).map(|(_, rift)| *rift).collect();
-        let (burn, leech) = (theirs[0].burn, theirs[0].leech);
+        // Its owner has gone to another room since: these burn no one, and close in their time.
+        let Some((burn, leech)) = theirs.first().map(|rift| (rift.burn, rift.leech)) else { continue };
         let map = lobby.map(&side.0);
         let burned = hit_foes(&mut commands, &mut log, now, &mut targets, (owner, class, "rift"), (side, Source::Passive), Blow::ability(burn, Chill::default()), |_, body| {
             theirs.iter().any(|rift| rift.holds(map, body, now))

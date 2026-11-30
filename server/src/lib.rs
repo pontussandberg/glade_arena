@@ -66,8 +66,9 @@ pub enum Certificate {
     SelfSigned { digest_out: Option<PathBuf> },
     /// A real certificate (deployed: the one Caddy gets from Let's Encrypt), as PEM files. Waited
     /// for if they're not there yet (Caddy may still be getting it), and when the certificate
-    /// file changes (renewed), the server exits to be restarted with the new one: a running
-    /// WebTransport server can't swap certificates.
+    /// file changes (renewed), the server exits to be restarted with the new one once no one is in
+    /// a room (or after a while regardless): a running WebTransport server can't swap
+    /// certificates.
     Pem { cert: PathBuf, key: PathBuf },
 }
 
@@ -128,7 +129,7 @@ impl Plugin for ServerGamePlugin {
         app.add_systems(
             FixedUpdate,
             (
-                (chase, think, do_deeds, take_due_orders, record_inputs, drive_replays, move_players, fall_into_chasms, shove, press_apart, spread_out, walk_dummies, stand_unwalked, take_pickups, use_gates).chain(),
+                (think, do_deeds, take_due_orders, record_inputs, drive_replays, move_players, fall_into_chasms, shove, press_apart, spread_out, walk_dummies, stand_unwalked, take_pickups, use_gates).chain(),
                 (attack, use_abilities, move_projectiles, resolve_projectile_hits, burn_rifts, tick_items, react).chain(),
                 (rooms::count_kills, feed_frenzy, fall, revive, pay_bounties, restore_dummies, respawn, count_down_respawns, bury_zombies, raise_zombies).chain(),
                 (run_waves, shelter, sync_satchels, place_players, use_up_clicks, close_rifts, end_fx).chain(),

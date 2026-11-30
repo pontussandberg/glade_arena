@@ -8,8 +8,8 @@
 use std::f32::consts::TAU;
 
 use arena_shared::classes::{AbilityDef, ClassDef, common};
-use arena_shared::classes::{AttackKind, seconds};
-use arena_shared::config::{FRENZY_BASE, FRENZY_MELEE_TICKS, FRENZY_PER_KILL, FRENZY_RANGED_TICKS, TICK_HZ};
+use arena_shared::classes::seconds;
+use arena_shared::config::{FRENZY_BASE, FRENZY_MOST, FRENZY_PER_KILL, FRENZY_TICKS, TICK_HZ};
 use arena_shared::protocol::*;
 use bevy::prelude::*;
 
@@ -113,30 +113,30 @@ fn spawn_icons(mut commands: Commands, me: Query<&ClassId, Added<Me>>, parts: Qu
         left_edge -= PASSIVE_GAP + PASSIVE;
         spawn_passive(&mut commands, blurb, left_edge);
     }
-    spawn_frenzy(&mut commands, class.def(), left_edge - FRENZY_GAP - FRENZY);
+    spawn_frenzy(&mut commands, left_edge - FRENZY_GAP - FRENZY);
 }
 
 /// The frenzy's icon (this entity), shown in a match with zombies, and its parts that change: the
-/// zombies killed, and the bar of what's left of the frenzy.
+/// kills our frenzy is built of, and the bar of its time left.
 #[derive(Component)]
 struct FrenzyIcon {
     kills: Entity,
     bar: Entity,
-    /// The stack (the zombies killed) again, in the tooltip.
+    /// The stack (the kills our frenzy is built of) again, in the tooltip.
     stack: Entity,
 }
 
 /// The frenzy's icon, its left edge `from_center` pixels from the middle of the screen: a pixel
-/// skull, the number of zombies we've killed in its corner, and a bar along its bottom, full as a
-/// kill sends us into a frenzy and draining as it fades.
-fn spawn_frenzy(commands: &mut Commands, class: &ClassDef, from_center: f32) {
-    let melee = matches!(class.attack.kind, AttackKind::Melee { .. });
-    let fades = seconds(if melee { FRENZY_MELEE_TICKS } else { FRENZY_RANGED_TICKS });
+/// skull, the number of kills our frenzy is built of in its corner, and a bar along its bottom,
+/// full as a kill starts its time and draining till it's lost.
+fn spawn_frenzy(commands: &mut Commands, from_center: f32) {
+    let lasts = seconds(FRENZY_TICKS);
     let share = |share: f32| format!("{:.0}%", share * 100.0);
     let description = format!(
-        "Killing a zombie (landing its last hit) makes you walk and attack faster, fading away over {fades}: {} after your first, {} more with every zombie you kill after that, for the rest of the match.",
+        "Killing a zombie (landing its last hit) makes you walk and attack {} faster for {lasts}. Each kill before that's up adds {} (up to {}) and starts the time again; let it run out and it's all lost.",
         share(FRENZY_BASE),
         share(FRENZY_PER_KILL),
+        share(FRENZY_MOST),
     );
     // The stack, a number of its own under the name, unlabeled.
     let stack = commands.spawn(ui_text("0", 22.0, palette::TORCH_FLAME)).id();
@@ -163,12 +163,11 @@ fn spawn_frenzy(commands: &mut Commands, class: &ClassDef, from_center: f32) {
     icon.entry::<Node>().and_modify(|mut node| node.display = Display::None);
 }
 
-/// The frenzy's icon, in a match with zombies only: our zombie kills, the bar draining as our
-/// frenzy fades, and its frame lit while it lasts.
+/// The frenzy's icon, in a match with zombies only: the kills our frenzy is built of, the bar
+/// draining as its time runs out, and its frame lit while it lasts.
 fn update_frenzy(
     clock: AttackClock,
     room: Res<CurrentRoom>,
-    guest: Option<Res<crate::rooms::Me>>,
     me: Query<&Frenzy, With<Me>>,
     mut icons: Query<(&FrenzyIcon, &mut Node, &mut BorderColor)>,
     mut nodes: Query<&mut Node, Without<FrenzyIcon>>,
@@ -181,12 +180,13 @@ fn update_frenzy(
         node.display = display;
     }
     let Ok(frenzy) = me.single() else { return };
-    let left = frenzy.at(clock.now(true)) / frenzy.strength.max(f32::EPSILON);
+    let now = clock.now(true);
+    let left = frenzy.left(now);
     border.set_if_neq(BorderColor::all(if left > 0.0 { palette::TORCH_FLAME } else { palette::ui::MUTED }));
     if let Ok(mut bar) = nodes.get_mut(icon.bar) {
         set_fill(&mut bar, left);
     }
-    let kills = guest.and_then(|guest| room.0.as_ref()?.member(guest.guest_id).map(|member| member.zombie_kills)).unwrap_or(0).to_string();
+    let kills = frenzy.kills(now).to_string();
     for shown in [icon.kills, icon.stack] {
         if let Ok(mut text) = texts.get_mut(shown)
             && text.0 != kills
@@ -277,7 +277,7 @@ fn update_passive(
     let Some(follow_up) = class.def().attack.follow_up else { return };
     let now = clock.now(true);
     let left = match attack.quick_until {
-        Some(until) if attack.armed_at(now) => ((until as f32 - now) / follow_up.within_ticks as f32).clamp(0.0, 1.0),
+        Some(until) if attack.armed_at(now) => (ticks_until(now, until) / follow_up.within_ticks as f32).clamp(0.0, 1.0),
         _ => 0.0,
     };
     let lit = attack.armed_at(now);
@@ -365,7 +365,7 @@ fn update_icons(
         // Primed: filled gold, its edge slowly brightening and dimming, until the attack goes off.
         fill.set_if_neq(BackgroundColor(if primed { palette::TORCH_FLAME.with_alpha(0.3) } else { palette::ui::PANEL }));
         if primed {
-            let breath = 0.5 + 0.5 * (now / TICK_HZ as f32 * PRIMED_PULSE_HZ * TAU).sin();
+            let breath = 0.5 + 0.5 * ((now / TICK_HZ as TickTime * PRIMED_PULSE_HZ as TickTime).fract() as f32 * TAU).sin();
             border.set_if_neq(BorderColor::all(palette::TORCH_FLAME.lighter(0.2 * breath)));
         }
     }
@@ -375,12 +375,12 @@ fn update_icon(
     icon: &AbilityIcon,
     shown_now: &mut IconShown,
     mut border: Mut<BorderColor>,
-    (now, cooldowns, ability): (f32, &Cooldowns, &AbilityDef),
+    (now, cooldowns, ability): (TickTime, &Cooldowns, &AbilityDef),
     wipes: &mut Query<(&mut BackgroundGradient, &mut Visibility)>,
     texts: &mut Query<&mut Text>,
 ) {
-    let left = (cooldowns.cooldown_over_at(icon.slot) as f32 - now).max(0.0);
-    let global_left = (cooldowns.global_over_at(ability) as f32 - now).max(0.0);
+    let left = ticks_until(now, cooldowns.cooldown_over_at(icon.slot)).max(0.0);
+    let global_left = ticks_until(now, cooldowns.global_over_at(ability)).max(0.0);
     let own = (left > 0.0).then(|| step_of(left, ability.cooldown_ticks as f32));
     let global = (global_left > 0.0).then(|| step_of(global_left, common().global_cooldown_ticks as f32));
     border.set_if_neq(BorderColor::all(if own.is_some() || global.is_some() { palette::ui::MUTED } else { palette::SPIRIT }));

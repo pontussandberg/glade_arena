@@ -39,7 +39,6 @@ pub enum Item {
     ThunderCrown,
     VoidOrb,
     MirrorShard,
-    BerserkerTotem,
     RicochetCharm,
     HydraSpear,
     Impaler,
@@ -122,8 +121,10 @@ pub const WISP_REACH: f32 = 0.75;
 /// Where wisp `wisp` of `count` is, from its holder, at `tick` (fractional, for drawing): evenly
 /// spaced on a circle `orbit` out, turning `WISP_TURNS` a second. Only the server decides what
 /// they touch; the client draws them from this.
-pub fn wisp_offset(tick: f32, wisp: u32, count: u32, orbit: f32) -> Vec2 {
-    let angle = tick / TICK_HZ as f32 * WISP_TURNS * std::f32::consts::TAU + wisp as f32 * std::f32::consts::TAU / count.max(1) as f32;
+pub fn wisp_offset(tick: crate::protocol::TickTime, wisp: u32, count: u32, orbit: f32) -> Vec2 {
+    // How far round they are is the part of a turn left over, which is small whatever the tick.
+    let turned = (tick / TICK_HZ as f64 * WISP_TURNS as f64).fract() as f32;
+    let angle = turned * std::f32::consts::TAU + wisp as f32 * std::f32::consts::TAU / count.max(1) as f32;
     Vec2::from_angle(angle) * orbit
 }
 /// Hoarfrost Boots: (slow, how long a patch lasts in ticks, how often one is left in ticks).
@@ -153,10 +154,6 @@ pub fn void_orb(level: u8) -> (f32, f32, i32, u32) {
 /// Mirror Shard: (how long the decoy stands in ticks, its blast damage, radius, recharge in ticks).
 pub fn mirror_shard(level: u8) -> (u32, i32, f32, u32) {
     (secs(4.0), lv(level, [40, 60, 90]), 3.0, lv(level, [secs(12.0), secs(10.0), secs(8.0)]))
-}
-/// Berserker Totem: (how much faster each kill makes you, the most it stacks to, how long it fades in ticks).
-pub fn berserker_totem(level: u8) -> (f32, f32, u32) {
-    (lv(level, [0.06, 0.08, 0.1]), lv(level, [0.36, 0.48, 0.6]), secs(4.0))
 }
 /// Ricochet Charm: (how many times a shot bounces, how far it looks for its next target, share of
 /// the damage each bounce keeps).
@@ -188,7 +185,7 @@ pub fn heart_of_winter(level: u8) -> (f32, f32, i32, u32) {
 }
 
 impl Item {
-    pub const ALL: [Item; 20] = [
+    pub const ALL: [Item; 19] = [
         Item::StormCoil,
         Item::EmberHeart,
         Item::RimeSigil,
@@ -203,7 +200,6 @@ impl Item {
         Item::ThunderCrown,
         Item::VoidOrb,
         Item::MirrorShard,
-        Item::BerserkerTotem,
         Item::RicochetCharm,
         Item::HydraSpear,
         Item::Impaler,
@@ -227,7 +223,6 @@ impl Item {
             Item::ThunderCrown => "Thunder Crown",
             Item::VoidOrb => "Void Orb",
             Item::MirrorShard => "Mirror Shard",
-            Item::BerserkerTotem => "Berserker Totem",
             Item::RicochetCharm => "Ricochet Charm",
             Item::HydraSpear => "Hydra Spear",
             Item::Impaler => "Impaler",
@@ -240,7 +235,7 @@ impl Item {
     pub fn price(self) -> u32 {
         match self {
             Item::Bloodfang | Item::BrambleMantle | Item::HoarfrostBoots => 250,
-            Item::StormCoil | Item::RimeSigil | Item::MidasCoin | Item::BerserkerTotem => 300,
+            Item::StormCoil | Item::RimeSigil | Item::MidasCoin => 300,
             Item::RicochetCharm | Item::GravecallerRift | Item::HeartOfWinter => 300,
             Item::EmberHeart | Item::EchoStone | Item::DoomBell | Item::MirrorShard | Item::HydraSpear | Item::Impaler => 350,
             Item::PowderKeg | Item::WispLantern | Item::ThunderCrown | Item::VoidOrb => 400,
@@ -281,7 +276,7 @@ impl Item {
         match self {
             Item::StormCoil | Item::RimeSigil | Item::Bloodfang | Item::DoomBell | Item::MidasCoin | Item::ThunderCrown => Trigger::OnHit,
             Item::RicochetCharm | Item::HydraSpear => Trigger::OnHit,
-            Item::EmberHeart | Item::BerserkerTotem => Trigger::OnKill,
+            Item::EmberHeart => Trigger::OnKill,
             Item::EchoStone | Item::VoidOrb | Item::MirrorShard | Item::HeartOfWinter => Trigger::OnCast,
             Item::BrambleMantle => Trigger::WhenHit,
             Item::PowderKeg | Item::WispLantern | Item::HoarfrostBoots | Item::GravecallerRift | Item::Impaler => Trigger::Always,
@@ -305,7 +300,6 @@ impl Item {
             Item::ThunderCrown => "The sky answers whoever wears it.",
             Item::VoidOrb => "A hole in the world, small and hungry.",
             Item::MirrorShard => "They'll chase the shine. It bites.",
-            Item::BerserkerTotem => "Every kill feeds the next.",
             Item::RicochetCharm => "Why stop at one?",
             Item::HydraSpear => "One throw, and the sky fills with points.",
             Item::Impaler => "A spit long enough for the whole pack.",
@@ -371,10 +365,6 @@ impl Item {
             Item::MirrorShard => {
                 let (lasts, damage, radius, recharge) = mirror_shard(level);
                 format!("When your ability deals damage, a decoy of you is left where you stand for {}: enemies go for it, and it shatters for {damage} damage within {radius} m. Every {} at most.", s(lasts), s(recharge))
-            }
-            Item::BerserkerTotem => {
-                let (each, most, _) = berserker_totem(level);
-                format!("Each kill makes you walk and attack {} faster, stacking up to {}, fading if you stop killing.", pct(each), pct(most))
             }
             Item::RicochetCharm => {
                 let (bounces, _, keeps) = ricochet_charm(level);

@@ -9,7 +9,7 @@
 
 use arena_shared::map::MapId;
 use arena_shared::protocol::RoomRequest;
-use arena_shared::rooms::{HighScore, MAX_PARTY, Mode, PASSWORD_MAX, ROOM_NAME_MAX, RoomKey, RoomSummary, clean_password, first_name, party_label};
+use arena_shared::rooms::{HighScore, MAX_PARTY, Mode, PASSWORD_MAX, ROOM_NAME_MAX, RoomKey, RoomSummary, clean_password, first_name, party_label, room_name_char};
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
@@ -20,7 +20,7 @@ use crate::arena::palette;
 use crate::lobby::{SidePanel, card, fold_chip, label, pane, pane_body, pane_header};
 use crate::prompt::Answered;
 use crate::render::{ButtonFill, button, clicked, key_chip, ui_text};
-use crate::rooms::{Answer, Asking, CurrentMap, HOME_MAP, Leaderboards, Me, RoomList, Screen, TextPrompt, request};
+use crate::rooms::{Answer, Asking, CurrentMap, HOME_MAP, Leaderboards, Me, RoomList, Screen, TextPrompt, TurnedAway, request};
 use crate::arena::palette::ui::ACCENT;
 
 pub struct BrowserPlugin;
@@ -106,9 +106,13 @@ fn spawn_connecting(mut commands: Commands) {
         });
 }
 
-fn show_connecting(client: Query<Has<Disconnected>, With<Client>>, mut text: Single<&mut Text, With<ConnectingText>>) {
+fn show_connecting(client: Query<Has<Disconnected>, With<Client>>, turned_away: Res<TurnedAway>, mut text: Single<&mut Text, With<ConnectingText>>) {
     let cut_off = client.single().unwrap_or(false);
-    let now = if cut_off { "Can't reach the server. Reload to try again" } else { "Connecting..." };
+    let now = match &turned_away.0 {
+        Some(why) => why.as_str(),
+        None if cut_off => "Can't reach the server. Reload to try again",
+        None => "Connecting...",
+    };
     if text.0 != now {
         text.0 = now.to_string();
     }
@@ -257,11 +261,13 @@ fn type_name(
                 home.name.pop();
             }
             // Still typing (so the Enter isn't also taken for practice), until we're in the lobby.
-            Key::Enter if home.valid() => create(&home, &mut sender),
+            // Once per press: held, the key repeats, and each one would leave the room just made
+            // and make another.
+            Key::Enter if home.valid() && !key.repeat => create(&home, &mut sender),
             Key::Enter => {}
             _ => {
                 if let Some(text) = &key.text {
-                    for c in text.chars().filter(|c| !c.is_control()) {
+                    for c in text.chars().filter(|c| room_name_char(*c)) {
                         if home.name.chars().count() < ROOM_NAME_MAX {
                             home.name.push(c);
                         }

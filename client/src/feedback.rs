@@ -223,22 +223,22 @@ pub(crate) const ME_BEHIND_TICKS: f32 = 1.0;
 /// packets (`advance_latest_clock`): a packet from tick T arrives about when this reads T.
 #[derive(Resource, Default)]
 pub(crate) struct LatestClock {
-    tick: Option<f32>,
+    tick: Option<TickTime>,
     /// The tick of the latest packet from the server.
     pub(crate) latest: Option<u32>,
 }
 
 /// How hard each new packet pulls the clock toward its tick (a little: arrivals are uneven), and
 /// how far off it may be before it's set straight there instead (after a stall, at the start).
-const CLOCK_PULL: f32 = 0.1;
-const CLOCK_SNAP_TICKS: f32 = 4.0;
+const CLOCK_PULL: TickTime = 0.1;
+const CLOCK_SNAP_TICKS: TickTime = 4.0;
 
 pub(crate) fn advance_latest_clock(time: Res<Time<Real>>, remote: Query<&RemoteTimeline, With<Client>>, mut clock: ResMut<LatestClock>) {
     let Some(latest) = remote.single().ok().and_then(|r| r.last_received_tick()).map(|t| t.0) else { return };
-    let mut tick = clock.tick.map_or(latest as f32, |t| t + time.delta_secs() * TICK_HZ as f32);
+    let mut tick = clock.tick.map_or(latest as TickTime, |t| t + time.delta_secs_f64() * TICK_HZ as TickTime);
     if clock.latest != Some(latest) {
-        let off = latest as f32 - tick;
-        tick = if off.abs() > CLOCK_SNAP_TICKS { latest as f32 } else { tick + off * CLOCK_PULL };
+        let off = latest as TickTime - tick;
+        tick = if off.abs() > CLOCK_SNAP_TICKS { latest as TickTime } else { tick + off * CLOCK_PULL };
     }
     (clock.tick, clock.latest) = (Some(tick), Some(latest));
 }
@@ -254,9 +254,9 @@ pub(crate) struct AttackClock<'w> {
 }
 
 impl AttackClock<'_> {
-    pub(crate) fn now(&self, me: bool) -> f32 {
-        let ticks = |t: TickInstant| t.tick().0 as f32 + t.overstep().to_f32();
-        let mine = self.latest.as_ref().and_then(|c| c.tick).map(|t| t - ME_BEHIND_TICKS);
+    pub(crate) fn now(&self, me: bool) -> TickTime {
+        let ticks = |t: TickInstant| t.tick().0 as TickTime + t.overstep().to_f32() as TickTime;
+        let mine = self.latest.as_ref().and_then(|c| c.tick).map(|t| t - ME_BEHIND_TICKS as TickTime);
         match (&self.interpolation, mine) {
             (Some(timeline), _) if !me => ticks(timeline.now),
             (_, Some(mine)) => mine,

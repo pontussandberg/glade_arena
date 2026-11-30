@@ -123,21 +123,37 @@ pub struct AttackState {
     pub primed: Option<(AbilitySlot, f32)>,
 }
 
+/// A tick with the part of the next that has gone by, for drawing in between: `now` on a clock
+/// that runs on from tick to tick. Wide enough to hold any tick and its fraction: a narrower
+/// float keeps less and less of the fraction as the count grows, and in the end not every tick.
+/// What's worked out from one is how far it is from some tick, which is small and narrows safely.
+pub type TickTime = f64;
+
+/// How long ago `tick` was at `now`, in ticks (below nought: still to come).
+pub fn ticks_since(now: TickTime, tick: u32) -> f32 {
+    (now - tick as TickTime) as f32
+}
+
+/// How long till `tick` at `now`, in ticks (below nought: gone by).
+pub fn ticks_until(now: TickTime, tick: u32) -> f32 {
+    -ticks_since(now, tick)
+}
+
 impl AttackState {
     /// Would an attack started at `now` (a fractional tick) be quick?
-    pub fn quick_at(&self, now: f32) -> bool {
-        self.quick_until.is_some_and(|until| now <= until as f32)
+    pub fn quick_at(&self, now: TickTime) -> bool {
+        self.quick_until.is_some_and(|until| now <= until as TickTime)
     }
 
     /// Is the next attack (or the one under way) empowered by the `follow_up` at `now` (a
     /// fractional tick)?
-    pub fn empowered_at(&self, now: f32) -> bool {
+    pub fn empowered_at(&self, now: TickTime) -> bool {
         self.quick_at(now) || self.swing.is_some_and(|swing| swing.quick)
     }
 
     /// Is the `follow_up` still to be used at `now` (a fractional tick): armed, or its empowered
     /// attack winding up? Not once that attack has gone off, hit or miss.
-    pub fn armed_at(&self, now: f32) -> bool {
+    pub fn armed_at(&self, now: TickTime) -> bool {
         self.quick_at(now) || self.winding_up().is_some_and(|swing| swing.quick)
     }
 
@@ -231,14 +247,14 @@ impl Swing {
 
     /// How far it is from going off to the next attack being ready at `now` (a fractional
     /// tick), from 0 to 1: the cast bar, shown once it has gone off.
-    pub fn cooldown_progress(&self, now: f32, attack: &AttackDef) -> f32 {
-        let (from, to) = (self.releases_at(attack) as f32, self.ready_at(attack) as f32);
-        ((now - from) / (to - from)).clamp(0.0, 1.0)
+    pub fn cooldown_progress(&self, now: TickTime, attack: &AttackDef) -> f32 {
+        let (from, to) = (self.releases_at(attack), self.ready_at(attack));
+        (ticks_since(now, from) / (to - from) as f32).clamp(0.0, 1.0)
     }
 
     /// How far along the windup is at `now` (a fractional tick), from 0 to 1.
-    pub fn windup_progress(&self, now: f32, attack: &AttackDef) -> f32 {
-        ((now - self.started_at as f32) / self.windup_ticks(attack) as f32).clamp(0.0, 1.0)
+    pub fn windup_progress(&self, now: TickTime, attack: &AttackDef) -> f32 {
+        (ticks_since(now, self.started_at) / self.windup_ticks(attack) as f32).clamp(0.0, 1.0)
     }
 }
 
@@ -255,17 +271,28 @@ fn hold<C>(start: C, _end: C, _t: f32) -> C {
     start
 }
 
-/// Crowd control on a player: how much it's slowed and when, and when it's frozen in place
-/// (rooted). Server-authoritative like `Health`. The spans are in ticks, so each fighter's are
-/// shown on the timeline it's drawn on (a span that hadn't started yet doesn't apply before it).
+/// Crowd control on a player: the slows on it and when, and when it's frozen in place (rooted).
+/// Server-authoritative like `Health`. The spans are in ticks, so each fighter's are shown on
+/// the timeline it's drawn on (a span that hadn't started yet doesn't apply before it).
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
 pub struct Chilled {
-    /// The fraction of speed taken away while `slowed`.
-    pub slow: f32,
-    pub slowed: Span,
+    /// Every slow on it, each with its own time: they don't add up, the strongest running is
+    /// the one it's slowed by (`speed_factor`), and when that's up the next strongest still
+    /// running is.
+    pub slows: [Slow; SLOWS],
     pub rooted: Span,
     /// Knocked up: off its feet, no walking, dashing or attacking (an attack winding up is lost).
     pub lifted: Span,
+}
+
+/// How many slows are kept side by side on one fighter (`Chilled::slows`).
+pub const SLOWS: usize = 4;
+
+/// One slow: the fraction of speed it takes away, and while.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
+pub struct Slow {
+    pub by: f32,
+    pub span: Span,
 }
 
 /// Ticks `from` (inclusive) to `until` (exclusive). The default covers none.
@@ -277,27 +304,55 @@ pub struct Span {
 
 impl Span {
     /// Whether the span covers `now` (a fractional tick for drawing in between).
-    pub fn covers(&self, now: f32) -> bool {
-        self.from as f32 <= now && now < self.until as f32
+    pub fn covers(&self, now: TickTime) -> bool {
+        self.from as TickTime <= now && now < self.until as TickTime
     }
 
     /// `ticks` from the tick after `now`, or the rest of this span if it's still running and
     /// lasts longer.
     fn renewed(self, now: u32, ticks: u32) -> Span {
         let until = now + 1 + ticks;
-        if self.covers(now as f32 + 1.0) && self.until >= until { self } else { Span { from: now + 1, until } }
+        if self.covers(now as TickTime + 1.0) && self.until >= until { self } else { Span { from: now + 1, until } }
     }
 }
 
 impl Chilled {
-    /// A hit at `now` applies `chill`, from the next tick. A new slow replaces a running one if
-    /// it's at least as strong; a root extends a running one.
+    /// A hit at `now` applies `chill`, from the next tick. Its slow is kept beside the others
+    /// running, for its own time: one as strong as it already there is renewed instead, and
+    /// with no place left it takes the place of the one that would matter least (over already,
+    /// else outdone by another that's as strong and lasts as long, else the weakest). A root
+    /// extends a running one.
     pub fn apply(&mut self, chill: Chill, now: u32) {
         if chill.slow > 0.0 && chill.slow_ticks > 0 {
-            let running = self.slowed.covers(now as f32 + 1.0);
-            if !running || chill.slow >= self.slow {
-                self.slowed = self.slowed.renewed(now, chill.slow_ticks);
-                self.slow = chill.slow;
+            let next = now as TickTime + 1.0;
+            // Outdone: another running is at least as strong and lasts at least as long, so this
+            // one is never the one that slows, and losing it loses nothing.
+            let outdone = |i: usize| {
+                let slow = self.slows[i];
+                (0..SLOWS).any(|j| {
+                    let other = self.slows[j];
+                    j != i && other.span.covers(next) && other.by >= slow.by && other.span.until >= slow.span.until
+                })
+            };
+            let place = match self.slows.iter().position(|slow| slow.by == chill.slow && slow.span.covers(next)) {
+                Some(same) => same,
+                None => {
+                    // Over ones first (they count as no slow at all), then outdone ones, then the weakest.
+                    let rank = |i: usize| {
+                        let slow = self.slows[i];
+                        if !slow.span.covers(next) { (0, 0.0) } else if outdone(i) { (1, slow.by) } else { (2, slow.by) }
+                    };
+                    (0..SLOWS).min_by(|a, b| {
+                        let (a, b) = (rank(*a), rank(*b));
+                        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                    }).unwrap_or(0)
+                }
+            };
+            let kept = self.slows[place];
+            let stronger_runs = kept.span.covers(next) && kept.by > chill.slow && !outdone(place);
+            if !stronger_runs {
+                let span = if kept.by == chill.slow { kept.span } else { Span::default() };
+                self.slows[place] = Slow { by: chill.slow, span: span.renewed(now, chill.slow_ticks) };
             }
         }
         if chill.root_ticks > 0 {
@@ -310,16 +365,22 @@ impl Chilled {
 
     /// Off its feet (knocked up) at `tick`.
     pub fn lifted_at(&self, tick: u32) -> bool {
-        self.lifted.covers(tick as f32)
+        self.lifted.covers(tick as TickTime)
     }
 
-    /// What's left of a player's speed at `tick` (1 unslowed).
+    /// What's left of a player's speed at `tick` (1 unslowed): less the strongest slow running.
     pub fn speed_factor(&self, tick: u32) -> f32 {
-        if self.slowed.covers(tick as f32) { 1.0 - self.slow } else { 1.0 }
+        1.0 - self.slow_at(tick as TickTime)
+    }
+
+    /// How much it's slowed by at `now` (a fractional tick, for drawing in between): the
+    /// strongest of the slows running then, 0 with none.
+    pub fn slow_at(&self, now: TickTime) -> f32 {
+        self.slows.iter().filter(|slow| slow.span.covers(now)).map(|slow| slow.by).fold(0.0, f32::max)
     }
 
     pub fn rooted_at(&self, tick: u32) -> bool {
-        self.rooted.covers(tick as f32)
+        self.rooted.covers(tick as TickTime)
     }
 }
 
@@ -336,25 +397,27 @@ impl Hasted {
 
     /// How many times its walking speed a player has at `tick` (1 unhasted).
     pub fn speed_factor(&self, tick: u32) -> f32 {
-        if self.0.covers(tick as f32) { crate::config::HASTE_FACTOR } else { 1.0 }
+        if self.0.covers(tick as TickTime) { crate::config::HASTE_FACTOR } else { 1.0 }
     }
 }
 
-/// A rush of speed from killing zombies: walking and attacking `strength` faster (0.1 = 10%)
-/// from `from`, fading linearly to nothing at `until` (ticks). Each zombie a fighter kills in a
-/// match starts it again, stronger by the zombies killed before (`FRENZY_PER_KILL` each; counted
-/// in `Member::zombie_kills`). Server-authoritative and replicated: an attack's speed is fixed as it
-/// starts (`Swing::haste`), and the action bar shows it.
+/// A rush of speed: walking and attacking `strength` faster (0.1 = 10%) from `from` to `until`
+/// (ticks). From killing zombies it's `steady`, whole till it's up and then gone: each kill
+/// while it lasts adds to it and starts its time again, so only killing without a pause builds
+/// it (`Frenzy::after_kill`), and a pause loses it all. One that isn't steady (a fury
+/// stone's) fades linearly to nothing instead. Server-authoritative and replicated: an
+/// attack's speed is fixed as it starts (`Swing::haste`), and the action bar shows it.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
 pub struct Frenzy {
     pub from: u32,
     pub until: u32,
     pub strength: f32,
+    pub steady: bool,
 }
 
 /// A fury stone's rush (`PickupKind::Fury`): attacking `FURY_HASTE` faster, fading to nothing
-/// over `FURY_TICKS`, as a `Frenzy` does; but walking no faster. Server-authoritative and
-/// replicated.
+/// over `FURY_TICKS`, as a `Frenzy` that isn't steady does; but walking no faster.
+/// Server-authoritative and replicated.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
 pub struct Fury(pub Frenzy);
 
@@ -373,24 +436,47 @@ impl PracticeHaste {
 /// How much faster an attack started at `tick` goes (`sim::start_attack_hasted`): its fighter's
 /// frenzy, a fury stone's rush and practice's set speed, added up. The server, our prediction and
 /// the live stats all work it out here, so they agree.
-pub fn attack_haste(tick: f32, (frenzy, fury, practice): (Option<&Frenzy>, Option<&Fury>, Option<&PracticeHaste>)) -> f32 {
+pub fn attack_haste(tick: TickTime, (frenzy, fury, practice): (Option<&Frenzy>, Option<&Fury>, Option<&PracticeHaste>)) -> f32 {
     frenzy.map_or(0.0, |f| f.at(tick)) + fury.map_or(0.0, |f| f.0.at(tick)) + practice.map_or(0.0, |p| p.0)
 }
 
 impl Frenzy {
-    /// The frenzy from a zombie kill at `now`, after `kills` others this match, for a fighter
-    /// that fights in `melee` or not (a melee fighter's lasts longer).
-    pub fn after_kill(now: u32, kills: u32, melee: bool) -> Frenzy {
-        let ticks = if melee { crate::config::FRENZY_MELEE_TICKS } else { crate::config::FRENZY_RANGED_TICKS };
-        let strength = crate::config::FRENZY_BASE + crate::config::FRENZY_PER_KILL * kills as f32;
-        Frenzy { from: now, until: now + ticks, strength }
+    /// What a zombie kill at `now` makes of this one: one kill more on top of it if it's a kill
+    /// frenzy still running (up to `FRENZY_MOST`), a first kill's otherwise; lasting from now.
+    pub fn after_kill(&self, now: u32) -> Frenzy {
+        use crate::config::{FRENZY_BASE, FRENZY_MOST, FRENZY_PER_KILL, FRENZY_TICKS};
+        let strength = if self.building(now as TickTime) { (self.strength + FRENZY_PER_KILL).min(FRENZY_MOST) } else { FRENZY_BASE };
+        Frenzy { from: now, until: now + FRENZY_TICKS, strength, steady: true }
+    }
+
+    /// Whether it's a kill frenzy still running at `tick`, one the next kill builds on.
+    pub fn building(&self, tick: TickTime) -> bool {
+        self.steady && self.left(tick) > 0.0
+    }
+
+    /// How many kills a kill frenzy running at `tick` is built of (0: none is).
+    pub fn kills(&self, tick: TickTime) -> u32 {
+        use crate::config::{FRENZY_BASE, FRENZY_PER_KILL};
+        if !self.building(tick) { 0 } else { 1 + ((self.strength - FRENZY_BASE) / FRENZY_PER_KILL).round() as u32 }
+    }
+
+    /// How much of its time is left at `tick`, from 1 as it starts to 0 as it ends.
+    pub fn left(&self, tick: TickTime) -> f32 {
+        let (from, until) = (self.from as TickTime, self.until as TickTime);
+        if tick < from || tick >= until { 0.0 } else { (until - tick) as f32 / (until - from) as f32 }
     }
 
     /// How much faster it makes its fighter at `tick` (a fractional tick, for drawing in between):
-    /// 0 once it's faded.
-    pub fn at(&self, tick: f32) -> f32 {
-        let (from, until) = (self.from as f32, self.until as f32);
-        if tick < from || tick >= until { 0.0 } else { self.strength * (until - tick) / (until - from) }
+    /// 0 once it's over.
+    pub fn at(&self, tick: TickTime) -> f32 {
+        let left = self.left(tick);
+        if left == 0.0 {
+            0.0
+        } else if self.steady {
+            self.strength
+        } else {
+            self.strength * left
+        }
     }
 }
 
@@ -595,12 +681,12 @@ pub struct Waygate {
 impl Waygate {
     /// How many ticks (fractional, for drawing between them) until it opens at `tick`: 0 while
     /// it's open.
-    pub fn closed_for(&self, tick: f32) -> f32 {
-        self.back_at.map_or(0.0, |back_at| (back_at as f32 - tick).max(0.0))
+    pub fn closed_for(&self, tick: TickTime) -> f32 {
+        self.back_at.map_or(0.0, |back_at| ticks_until(tick, back_at).max(0.0))
     }
 
     pub fn open_at(&self, tick: u32) -> bool {
-        self.closed_for(tick as f32) == 0.0
+        self.closed_for(tick as TickTime) == 0.0
     }
 }
 
@@ -664,6 +750,14 @@ pub struct Motion {
     pub height: f32,
 }
 
+impl Motion {
+    /// Still, its feet `height` high, and there through this tick's fall (`sim::move_player`):
+    /// held on the face of what it climbs, or put down somewhere.
+    pub fn held(height: f32) -> Motion {
+        Motion { along: Vec2::ZERO, rise: crate::config::RISE_GRAVITY * crate::config::TICK_DT, height }
+    }
+}
+
 /// Others' motion blends between updates like their position, but a height that leaps (a
 /// respawn, a waygate) is taken at once.
 fn lerp_motion(start: Motion, end: Motion, t: f32) -> Motion {
@@ -720,6 +814,19 @@ pub struct PlayerInput {
 }
 
 impl PlayerInput {
+    /// Whether it's an input a client's commands could have made: every number in it a number,
+    /// its aim no steeper nor further aside than a camera looks (`PlayerCommand::Aim`), and no
+    /// ability ordered twice (`order_cast` keeps one order a slot). For input that didn't come
+    /// by commands (a take's).
+    pub fn sound(&self) -> bool {
+        self.move_to.is_none_or(Vec2::is_finite)
+            && self.walk.is_finite()
+            && self.aim.is_finite()
+            && self.climb.abs() <= crate::config::MOST_CLIMB
+            && (0.0..=crate::config::ACTION_SHOULDER).contains(&self.aside)
+            && self.casts().enumerate().all(|(i, cast)| cast.aim.is_finite() && self.casts().skip(i + 1).all(|other| other.slot != cast.slot))
+    }
+
     /// Orders the ability in `slot` used toward `aim`, after any ordered before it. Pressed again
     /// before it's used, it keeps its place in line and takes the new aim.
     pub fn order_cast(&mut self, slot: AbilitySlot, aim: Vec2) {
@@ -824,10 +931,12 @@ impl PlayerCommand {
 pub struct ChooseClass(pub ClassId);
 
 /// First thing after connecting: who we were last time (kept by the browser), to be called that
-/// again if the name is free. The server answers `LobbyEvent::Welcome`.
+/// again if the name is free, and the key we were given then (`LobbyEvent::Welcome`), to be let
+/// back into a place held for us. The server answers `LobbyEvent::Welcome`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Hello {
     pub guest_name: Option<String>,
+    pub rejoin: Option<u64>,
 }
 
 /// Asks about rooms, from the browser or a room's lobby. The server answers with
@@ -838,7 +947,8 @@ pub enum RoomRequest {
     Create { name: String, mode: Mode, map: MapId, password: Option<String> },
     /// Join this room, with its password if it has one.
     Join(RoomKey, Option<String>),
-    /// Join the room called this, or make it and start it right away: for bots and tests.
+    /// Join the room called this that a quick join made (never a lobby's), or make it and start
+    /// it right away: for bots and tests.
     QuickJoin(String),
     /// A room of our own on this map, never listed, straight into its arena.
     Practice(MapId),
@@ -868,12 +978,12 @@ pub enum RoomRequest {
     AttackSpeed(f32),
     /// Practice only, while dead: back on our feet now instead of when `Respawning` says.
     RespawnNow,
-    /// Practice only: start recording our fighter's inputs as a take (true), or stop and save it
-    /// for `PlaceBot` (false). A take that runs long enough stops and saves by itself.
+    /// Practice only: start recording our fighter's inputs as a take (true), or stop (false),
+    /// and we're handed it (`LobbyEvent::Take`). A take that runs long enough stops by itself.
     Record(bool),
-    /// Practice only: a bot playing the saved take back, looping from where it began: our class,
-    /// moves, throws and casts, to spar against.
-    PlaceBot,
+    /// Practice only: a bot playing this take back, looping from where it began: its class,
+    /// moves, throws and casts, to spar against. One we were handed, and kept.
+    PlaceBot(Take),
     /// Waves only, near the shopkeeper: buy this item, or raise it a level.
     Buy(crate::items::Item),
     /// Waves only, near the shopkeeper: sell the item in this slot.
@@ -888,8 +998,10 @@ pub enum RoomRequest {
 /// What the server tells a client about guests and rooms.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum LobbyEvent {
-    /// Who we are, for as long as we're connected.
-    Welcome { guest_id: u32, name: String },
+    /// Who we are, for as long as we're connected: with a key known only to us, which lets us
+    /// back into our place if it's held for us after the connection drops (`Hello::rejoin`), and
+    /// whether we're back in such a place now (if not, we're a new guest, in no room).
+    Welcome { guest_id: u32, name: String, rejoin: u64, resumed: bool },
     /// Every room, while we're in the browser: on arrival and whenever it changes.
     RoomList(Vec<RoomSummary>),
     /// The room we're in, whenever anything in it changes.
@@ -898,6 +1010,9 @@ pub enum LobbyEvent {
     Left(LeaveReason),
     /// A request that couldn't be done.
     Refused(String),
+    /// The server won't have us just now, and why (too many connected from our network): the
+    /// connection is closed right after, and trying again by ourselves would only get the same.
+    TurnedAway(String),
     /// The leaderboards: the best runs against the waves for each party size
     /// (`LEADERBOARD_ROWS` of each at most), on arrival and whenever a run makes them.
     HighScores(Vec<crate::rooms::HighScore>),
@@ -905,16 +1020,76 @@ pub enum LobbyEvent {
     /// best; on the board if within `LEADERBOARD_ROWS`). We may name our entry
     /// (`RoomRequest::NameScore`); it goes by `name` until we do.
     NameYourScore { wave: u32, place: usize, of: usize, size: usize, name: String },
+    /// The take we had recorded (`RoomRequest::Record`), ours to keep and hand back
+    /// (`RoomRequest::PlaceBot`).
+    Take(Take),
+}
+
+/// A take: a fighter's whole input over a stretch of practice, tick by tick, with the hero it
+/// was played as, the map, and where it began. The server records it and hands it to whoever
+/// played it; they keep it (their browser does, across reloads) and hand it back for a bot to
+/// play. The server keeps none.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Take {
+    pub map: crate::map::MapId,
+    /// The hero's key in its class file, not its place among them: a take that's been kept a
+    /// while still plays as the hero it was, or not at all if that one is gone.
+    pub class: String,
+    pub start: Vec2,
+    pub ticks: Vec<PlayerInput>,
+}
+
+impl Take {
+    /// As text, to be kept somewhere: by name throughout, so it reads back after the game has
+    /// changed round it.
+    pub fn to_text(&self) -> Option<String> {
+        ron::to_string(self).ok()
+    }
+
+    pub fn from_text(text: &str) -> Option<Take> {
+        ron::from_str(text).ok()
+    }
+
+    /// The hero it plays as, if it's a take a bot can play on `map`: recorded there, from a spot
+    /// inside the playable area (anywhere a fighter can stand: in waded water or up on crates
+    /// too, so not only open ground), as a hero there is, no longer than one may be, and every
+    /// input in it one a client could have sent (`PlayerInput::sound`). Else why not: it comes
+    /// from a client.
+    pub fn playable_on(&self, map: crate::map::MapId) -> Result<ClassId, &'static str> {
+        if self.map != map {
+            return Err("The take was recorded on another map");
+        }
+        if self.ticks.is_empty() {
+            return Err("The take is empty: record a new one");
+        }
+        if self.ticks.len() > crate::config::LONGEST_TAKE_TICKS {
+            return Err("The take is too long");
+        }
+        if !self.start.is_finite() || map.map().edge_margin(self.start) < 0.0 || !self.ticks.iter().all(PlayerInput::sound) {
+            return Err("The take couldn't be read: record a new one");
+        }
+        ClassId::by_key(&self.class).and_then(ClassId::pickable).ok_or("The take's hero is gone: record a new one")
+    }
 }
 
 /// Reliable, ordered channel for the few messages we send.
 pub struct Reliable;
+
+/// Reliable channel of its own for a take going either way (`LobbyEvent::Take`,
+/// `RoomRequest::PlaceBot`): one is many packets, and on `Reliable` every command and lobby
+/// message after it would wait in line until the whole of it was through.
+pub struct Takes;
 
 pub struct ProtocolPlugin;
 
 impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
         app.add_channel::<Reliable>(ChannelSettings {
+            mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
+            ..default()
+        })
+        .add_direction(NetworkDirection::Bidirectional);
+        app.add_channel::<Takes>(ChannelSettings {
             mode: ChannelMode::OrderedReliable(ReliableSettings::default()),
             ..default()
         })
@@ -962,7 +1137,7 @@ impl Plugin for ProtocolPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{FRENZY_MELEE_TICKS, FRENZY_RANGED_TICKS};
+    use crate::config::{FRENZY_BASE, FRENZY_MOST, FRENZY_PER_KILL, FRENZY_TICKS};
 
     /// The attack button's hold sets whether it's held, and drops no click.
     #[test]
@@ -991,17 +1166,25 @@ mod tests {
     }
 
     #[test]
-    fn frenzy_grows_with_kills_and_fades() {
-        let first = Frenzy::after_kill(100, 0, false);
-        assert!((first.strength - 0.1).abs() < 1e-6);
-        // After ten kills, the next one's is three times the first.
-        assert!((Frenzy::after_kill(100, 10, false).strength - 0.3).abs() < 1e-6);
-        assert_eq!(first.until - first.from, FRENZY_RANGED_TICKS);
-        assert_eq!(Frenzy::after_kill(100, 0, true).until - 100, FRENZY_MELEE_TICKS);
-        let half = 100.0 + FRENZY_RANGED_TICKS as f32 / 2.0;
-        assert!((first.at(half) - 0.05).abs() < 1e-6, "fades linearly");
-        assert_eq!(first.at(99.0), 0.0);
-        assert_eq!(first.at(first.until as f32), 0.0);
+    fn frenzy_builds_while_the_kills_keep_coming_and_is_lost_to_a_pause() {
+        let first = Frenzy::default().after_kill(100);
+        assert!((first.strength - FRENZY_BASE).abs() < 1e-6 && first.until - first.from == FRENZY_TICKS);
+        // Whole till it's up, then gone.
+        assert_eq!(first.at(first.until as TickTime - 0.5), first.strength);
+        assert_eq!((first.at(99.0), first.at(first.until as TickTime)), (0.0, 0.0));
+        // A kill while it lasts adds to it and starts its time again.
+        let second = first.after_kill(first.until - 1);
+        assert!((second.strength - FRENZY_BASE - FRENZY_PER_KILL).abs() < 1e-6 && second.until == first.until - 1 + FRENZY_TICKS);
+        assert_eq!((first.kills(100.0), second.kills(second.from as TickTime), second.kills(second.until as TickTime)), (1, 2, 0));
+        // One after it's run out is a first kill again.
+        assert_eq!(second.after_kill(second.until).strength, FRENZY_BASE);
+        // However long the kills keep coming, no more than the most.
+        let long = (0..500).fold(Frenzy::default(), |frenzy, kill| frenzy.after_kill(100 + kill));
+        assert_eq!(long.strength, FRENZY_MOST);
+        // A stone's isn't built on, and fades as it did.
+        let stone = Frenzy { from: 100, until: 200, strength: 0.4, steady: false };
+        assert!((stone.at(150.0) - 0.2).abs() < 1e-6);
+        assert_eq!(stone.after_kill(150).strength, FRENZY_BASE);
     }
 
     #[test]

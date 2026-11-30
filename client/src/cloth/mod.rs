@@ -12,6 +12,7 @@
 use std::f32::consts::TAU;
 
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::math::Affine3A;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
@@ -255,7 +256,9 @@ impl Hanging {
 }
 
 /// Hangs a class's cloth on `fighter`, in its own `material` (so it's tinted and chills with it).
-pub(crate) fn dress(commands: &mut Commands, fighter: Entity, (legs, knees, arm): ([Entity; 2], [Entity; 2], Entity), material: &Handle<PlainMaterial>, wardrobe: &WardrobeAssets) {
+/// It casts a shadow only if `casts`: not on a monster, whose shadow is its body's alone, unless
+/// it's a boss.
+pub(crate) fn dress(commands: &mut Commands, fighter: Entity, (legs, knees, arm): ([Entity; 2], [Entity; 2], Entity), material: &Handle<PlainMaterial>, wardrobe: &WardrobeAssets, casts: bool) {
     let mut hangings = Vec::new();
     for drape in &wardrobe.drapes {
         let mut joints = vec![commands.spawn(Transform::IDENTITY).id()];
@@ -269,9 +272,15 @@ pub(crate) fn dress(commands: &mut Commands, fighter: Entity, (legs, knees, arm)
         let skinned = SkinnedMesh { inverse_bindposes: drape.bindposes.clone(), joints };
         let cloth = commands.spawn((Mesh3d(drape.mesh.clone()), MeshMaterial3d(material.clone()), skinned.clone(), NoFrustumCulling)).id();
         commands.entity(fighter).add_child(cloth);
+        if !casts {
+            commands.entity(cloth).insert(NotShadowCaster);
+        }
         if let Some(glow) = &drape.glow {
             let trim = commands.spawn((Mesh3d(glow.clone()), MeshMaterial3d(wardrobe.trim.clone()), skinned, NoFrustumCulling)).id();
             commands.entity(fighter).add_child(trim);
+            if !casts {
+                commands.entity(trim).insert(NotShadowCaster);
+            }
         }
         hangings.push(Hanging::new(&drape.chains, drape.weave, chain_joints));
     }
@@ -493,6 +502,9 @@ fn drape(
                     Mesh3d(mote_mesh.0.clone()),
                     MeshMaterial3d(cloth.mote.clone()),
                     Transform::from_translation(chain[k] + jitter).with_scale(Vec3::ZERO),
+                    // A speck of light, out of the shadow pass both ways (as the embers and drips are).
+                    NotShadowCaster,
+                    NotShadowReceiver,
                 ));
             }
         }

@@ -44,6 +44,8 @@ const CHEST_GOLD_GROWTH: u32 = 10;
 const FIRST_SHOP_TICKS: u32 = 25 * TICK_HZ as u32;
 const SHOP_TICKS: u32 = 30 * TICK_HZ as u32;
 const READY_TICKS: u32 = 3 * TICK_HZ as u32;
+/// How long a lost run's end is shown in the arena before a lobby's members are back in the lobby.
+const OVER_SHOWN_TICKS: u32 = 8 * TICK_HZ as u32;
 /// How long a player coming back can't be hurt (nor is gone for), so they're not caught at once,
 /// and how far round them monsters are flung back as they do.
 const SHELTER_TICKS: u32 = 3 * TICK_HZ as u32;
@@ -152,6 +154,11 @@ pub(crate) struct Run {
     deaths: u32,
     /// A wave has come: the run is under way, and no one joins it any more.
     pub(crate) fought: bool,
+    /// The tick it was lost on (`RunPhase::Over`): its end is shown from then.
+    over_at: u32,
+    /// Someone has been in its arena: the first shop's time runs from then, not from when the
+    /// run was made (a run of one's own is made before its player has picked who to play).
+    entered: bool,
     /// Everyone was ready: the wave comes at this tick (sooner than the shop's own end), unless
     /// someone isn't any more.
     ready_by: Option<u32>,
@@ -192,6 +199,8 @@ impl Run {
             rng: wave_chances(wave),
             deaths: 0,
             fought: false,
+            over_at: 0,
+            entered: false,
             ready_by: None,
             from: wave,
             party: Vec::new(),
@@ -339,7 +348,13 @@ fn scatter_chests(commands: &mut Commands, room: InRoom, map: &Map, party_at: &[
     spots.into_iter().take(count).map(|at| spawn_pickup(commands, room, at, PickupKind::Chest)).collect()
 }
 
+/// Everything a match puts in a room's arena that goes when the match does: fighters, monsters,
+/// decoys and shots (not the merchant, nor what lies on its map: `Room::things`).
+type OfTheMatch<'w, 's> = Query<'w, 's, (Entity, &'static InRoom), (Or<(With<PlayerId>, With<Projectile>)>, Without<Shopkeeper>)>;
+
 type Party<'w, 's> = Query<'w, 's, (&'static ControlledBy, &'static InRoom, &'static Pos, &'static mut Health, &'static MaxHealth, Option<&'static mut Dead>), With<Satchel>>;
+/// What each player's fighter fights as, by its player's link.
+type Fielded<'w, 's> = Query<'w, 's, (&'static ControlledBy, &'static ClassId), With<Satchel>>;
 
 /// Runs each room's run: the shop's countdown, the wave's spawning, a wave cleared, the run lost.
 /// Its members are sent the run again whenever what they see of it changed.
@@ -348,7 +363,9 @@ pub(super) fn run_waves(
     timeline: Res<LocalTimeline>,
     mut lobby: ResMut<Lobby>,
     mut party: Party,
+    fielded: Fielded,
     mobs: Query<&InRoom, (With<Mob>, Without<Dead>)>,
+    of_the_match: OfTheMatch,
 ) {
     let now = timeline.tick().0;
     let mut alive: HashMap<RoomKey, u32> = HashMap::new();
@@ -357,13 +374,14 @@ pub(super) fn run_waves(
     }
     for (key, room) in lobby.runs() {
         let alive = alive.get(&key).copied().unwrap_or(0);
-        step_run(&mut commands, &mut lobby, &mut party, now, room, alive);
+        step_run(&mut commands, &mut lobby, &mut party, &fielded, &of_the_match, now, room, alive);
         lobby.refresh_run(key, now);
     }
 }
 
 /// One tick of `room`'s run (`run_waves`), `alive` monsters about.
-fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: u32, room: InRoom, alive: u32) {
+#[allow(clippy::too_many_arguments)]
+fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, fielded: &Fielded, of_the_match: &OfTheMatch, now: u32, room: InRoom, alive: u32) {
     let key = room.key;
     let map = lobby.map(&room);
     let members = lobby.party(key);
@@ -371,13 +389,16 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: 
     let size = lobby.fighting(key).max(1);
     let fighters: Vec<(Entity, Vec2, bool)> = party.iter().filter(|(_, r, ..)| **r == room).map(|(c, _, pos, _, _, dead)| (c.owner, pos.0, dead.is_some())).collect();
     let party_at: Vec<Vec2> = fighters.iter().filter(|(.., dead)| !dead).map(|(_, p, _)| *p).collect();
+    let manned: Vec<Entity> = members.iter().map(|(link, _)| *link).filter(|link| lobby.playing(*link)).collect();
     let Some(run) = lobby.run_mut(key) else { return };
     run.alive = alive;
     let wave = run.wave;
     match run.phase {
         RunPhase::Shop { until } => {
-            // Everyone in the arena ready: soon.
-            let in_arena = members.iter().filter(|(link, _)| fighters.iter().any(|(f, ..)| f == link));
+            // Everyone in the arena ready: soon. (Not one out in the lobby with a fighter left
+            // standing: they can't ready, and aren't waited for. Nor is ready taken from one with
+            // no fighter in yet: `RoomRequest::Ready`.)
+            let in_arena = members.iter().filter(|(link, _)| manned.contains(link) && fighters.iter().any(|(f, ..)| f == link));
             let all_ready = in_arena.clone().next().is_some() && in_arena.into_iter().all(|(_, id)| run.ready.contains(id));
             // Soon once everyone's ready; the shop's own time again if someone isn't any more.
             run.ready_by = match (all_ready, run.ready_by) {
@@ -385,6 +406,13 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: 
                 (true, soon) => soon,
                 (false, _) => None,
             };
+            // The first shop's time is held whole until the first fighter comes in, and counted
+            // from there.
+            if !run.entered {
+                run.phase = RunPhase::Shop { until: now + FIRST_SHOP_TICKS };
+                run.entered = !fighters.is_empty();
+                return;
+            }
             if now < run.shop_ends(until) {
                 return;
             }
@@ -405,7 +433,7 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: 
                 lobby.close_run();
             }
             // Who's fighting it, for the leaderboards.
-            let roster = lobby.roster(key);
+            let roster = lobby.roster(key, |link| fielded.iter().find(|(c, _)| c.owner == link).map(|(_, class)| *class));
             if let Some(run) = lobby.run_mut(key) {
                 run.party = roster;
             }
@@ -430,6 +458,7 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: 
             let out = party.iter().filter(|(_, r, ..)| **r == room).all(|(.., dead)| dead.is_some_and(|dead| dead.respawn_at >= UNTIL_CLEARED));
             if !fighters.is_empty() && out {
                 run.phase = RunPhase::Over { reached: wave };
+                run.over_at = now;
                 run.clear_chests(commands);
                 info!(room = key.0, wave, "the run is lost");
                 lobby.lose_run(key);
@@ -479,7 +508,14 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: 
                 }
             }
         }
-        RunPhase::Over { .. } => {}
+        RunPhase::Over { .. } => {
+            // Shown a while, then a lobby's run is cleared away and its members are back in it.
+            if now >= run.over_at + OVER_SHOWN_TICKS && lobby.back_to_the_lobby(key) {
+                for (thing, _) in of_the_match.iter().filter(|(_, r)| **r == room) {
+                    commands.entity(thing).try_despawn();
+                }
+            }
+        }
     }
 }
 
@@ -502,7 +538,7 @@ pub(super) fn fall(mut commands: Commands, mut lobby: ResMut<Lobby>, mut fallen:
         let Some(run) = lobby.run_mut(room.key).filter(|run| run.phase == RunPhase::Fight) else { continue };
         dead.respawn_at = UNTIL_CLEARED;
         run.waiting.extend(guest);
-        commands.entity(player).insert(Downed::default());
+        commands.entity(player).try_insert(Downed::default());
     }
 }
 
@@ -512,10 +548,10 @@ pub(super) fn fall(mut commands: Commands, mut lobby: ResMut<Lobby>, mut fallen:
 pub(super) fn revive(
     mut commands: Commands,
     mut lobby: ResMut<Lobby>,
-    mut downed: Query<(Entity, &ControlledBy, &InRoom, &Pos, &mut Downed, &mut Health, &MaxHealth), With<Dead>>,
+    mut downed: Query<(Entity, &ControlledBy, &InRoom, &Pos, &mut Downed, &mut Health, &MaxHealth, (&mut AttackState, &mut Dashing, &mut Chilled)), With<Dead>>,
     rescuers: Query<(&InRoom, &Pos), (With<ControlledBy>, InPlay)>,
 ) {
-    for (player, controlled_by, room, pos, mut down, mut health, max) in &mut downed {
+    for (player, controlled_by, room, pos, mut down, mut health, max, (mut attack, mut dashing, mut chilled)) in &mut downed {
         let rescued = rescuers.iter().any(|(r, p)| r == room && p.0.distance(pos.0) <= REVIVE_RADIUS);
         let rescue = if rescued { (down.rescue + 1.0 / REVIVE_TICKS as f32).min(1.0) } else { 0.0 };
         down.set_if_neq(Downed { rescue });
@@ -523,6 +559,12 @@ pub(super) fn revive(
             continue;
         }
         health.0 = (max.0 as f32 * REVIVE_HEALTH).round() as i32;
+        // Up with nothing under way from the moment they fell, as one respawned is (`respawn`): a
+        // swing that was winding up then doesn't go off now. What they'd earned (cooldowns run
+        // down, a frenzy) they keep: they never left.
+        attack.set_if_neq(AttackState::default());
+        dashing.set_if_neq(Dashing::default());
+        chilled.set_if_neq(Chilled::default());
         commands.entity(player).remove::<Dead>();
         let guest = lobby.guest_id(controlled_by.owner);
         if let Some(run) = lobby.run_mut(room.key) {
@@ -548,7 +590,7 @@ pub(super) fn shelter(
     lobby: Res<Lobby>,
     mut back: RemovedComponents<Dead>,
     players: Query<(&InRoom, &Pos), With<ControlledBy>>,
-    mut monsters: Query<(&InRoom, &mut Pos), (With<Mob>, Without<ControlledBy>)>,
+    mut monsters: Query<(&InRoom, &mut Pos, &Motion), (With<Mob>, Without<ControlledBy>)>,
     sheltered: Query<(Entity, &Sheltered)>,
 ) {
     let now = timeline.tick().0;
@@ -561,17 +603,18 @@ pub(super) fn shelter(
         commands.entity(player).try_insert(Sheltered { until: now + SHELTER_TICKS });
         spawn_fx(&mut commands, *room, Fx::at(FxKind::Blast(FxColor::Spirit), at.0, REBIRTH_REACH, now, 14));
         let map = lobby.map(room);
-        for (monster_room, mut pos) in &mut monsters {
+        for (monster_room, mut pos, motion) in &mut monsters {
             let away = pos.0 - at.0;
             if monster_room != room || away.length() >= REBIRTH_REACH {
                 continue;
             }
-            // Out along the way it was from us, as far as the ground goes.
+            // Out along the way it was from us, as far as it could walk from as high as its
+            // feet are (wading and up on a roof too).
             let dir = away.try_normalize().unwrap_or(Vec2::X);
             let to = (1..=(REBIRTH_REACH * 4.0) as i32)
                 .map(|step| at.0 + dir * step as f32 * 0.25)
                 .filter(|p| p.distance(at.0) > away.length())
-                .take_while(|p| map.line_walkable(pos.0, *p))
+                .take_while(|p| map.shove_walkable_at(pos.0, *p, motion.height))
                 .last();
             if let Some(to) = to {
                 pos.0 = to;

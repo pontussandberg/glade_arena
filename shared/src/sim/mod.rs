@@ -23,7 +23,7 @@ mod tests {
     use crate::abilities::{self, AbilityDef, AbilitySlot, Cast, CastOrder, Cooldowns};
     use crate::classes::{AbilityKind, AttackDef, AttackKind, Chill, ClassId, FollowUp, common};
     use crate::map::Map;
-    use crate::protocol::{AttackState, Chilled, Dashing, Hasted, LastSwing, Motion, PlayerCommand, PlayerInput, Projectile, Swing, Waygate};
+    use crate::protocol::{AttackState, Chilled, Dashing, Hasted, LastSwing, Motion, PlayerCommand, PlayerInput, Projectile, Swing, TickTime, Waygate};
     use lightyear::prelude::PeerId;
 
     /// The tests walk and fight on the first map.
@@ -226,7 +226,7 @@ mod tests {
             for (k, state) in states.iter().enumerate().take(held as usize).skip(windup as usize) {
                 let tick = 10 + k as u32;
                 let swing = state.winding_up().unwrap_or_else(|| panic!("{}: not drawn at {tick}", class.def().id));
-                assert_eq!(swing.windup_progress(tick as f32, attack), 1.0);
+                assert_eq!(swing.windup_progress(tick as TickTime, attack), 1.0);
                 assert_eq!(swing.releases_at(attack), tick + 1, "{}: held at {tick}", class.def().id);
             }
             // Its backswing runs on from the tick it went off: the next may start a backswing later.
@@ -407,7 +407,7 @@ mod tests {
             panic!("a projectile class should shoot after its windup");
         };
         let lifetime = proj.class.def().shot(None).unwrap().lifetime_ticks();
-        let whole_flight = (proj.spawn_tick as f32 - 1.0, windup.saturating_add(lifetime) as f32);
+        let whole_flight = (proj.spawn_tick as TickTime - 1.0, windup.saturating_add(lifetime) as TickTime);
         assert!(projectile_hits(&proj, whole_flight, (target, 0.0, 1.0)).is_some(), "projectile should hit a target 6 m away in its path");
     }
 
@@ -451,11 +451,61 @@ mod tests {
         // Flying high over everything, only its range spends it: from the map's west end, so its
         // whole range lies over the map.
         let high = Projectile { lift: 50.0, origin: Vec2::new(-map().size.x as f32 / 2.0 + 2.0, 0.0), ..proj };
-        let at = |tick: u32| projectile_pos(&high, tick as f32);
+        let at = |tick: u32| projectile_pos(&high, tick as TickTime);
         assert!(!projectile_expired(map(), at(5 + lifetime - 1), &high, 5 + lifetime - 1));
         assert!(projectile_expired(map(), at(5 + lifetime), &high, 5 + lifetime));
         assert!(projectile_expired(map(), Vec2::new(100.0, 0.0), &proj, 6), "left the map");
         assert!(projectile_expired(map(), Map::center(lone_ruin()), &proj, 6), "hit a wall");
+    }
+
+    #[test]
+    fn a_shot_ended_by_a_wall_flew_no_further_and_the_wall_stands_before_who_is_behind_it() {
+        let class = ClassId::all().find(|c| matches!(c.def().attack.kind, AttackKind::Projectile { .. })).unwrap();
+        let wall = Map::center(lone_ruin());
+        let proj = Projectile { owner: PeerId::Netcode(1), class, origin: wall - Vec2::X * 1.5, dir: Vec2::X, spawn_tick: 5, ability: None, crit: false, extra: false, climb: 0.0, lift: 0.0 };
+        let spent = (5..40).find(|&t| projectile_expired(map(), projectile_pos(&proj, t as TickTime), &proj, t)).expect("it meets the wall");
+        let (met, end) = projectile_met_map(map(), &proj, spent).expect("the map ended it");
+        assert!(met > spent as TickTime - 1.0 && met <= spent as TickTime, "met on its last tick's way: {met} of {spent}");
+        assert!(end.at.x < wall.x, "short of the wall's middle: {end:?}");
+        assert!(projectile_pos(&proj, met).distance(end.at) < 0.05, "the tick it met it at is where it met it");
+        // A body's middle either side of the wall, from where the shot ended.
+        let middle = |x: f32| (wall + Vec2::X * x, BODY_HEIGHT / 2.0);
+        assert!(map_stands_before(map(), &end, middle(1.0)), "the wall stands before one behind it");
+        assert!(!map_stands_before(map(), &end, middle(-1.0)), "and not before one in front");
+    }
+
+    /// A shot that comes down on top of something ends right on that top: it doesn't stand
+    /// before one standing on it, as it does before one under it.
+    #[test]
+    fn what_a_shot_came_down_on_does_not_stand_before_who_is_on_it() {
+        let yard = crate::map::MapId::Yard.map();
+        let (t, _) = *yard.crates.iter().find(|&&(_, high)| high == 1).unwrap();
+        let (c, top) = (Map::center(t), crate::map::CRATE);
+        let end = yard.shot_end((c - Vec2::X * 0.1, top + 1.0), (c, top - 0.5)).expect("it meets the crate's top");
+        assert!(end.wall.is_none(), "{end:?}");
+        assert!(!map_stands_before(yard, &end, (c + Vec2::X * 0.1, top + BODY_HEIGHT / 2.0)), "one standing on the crate");
+        assert!(map_stands_before(yard, &end, (c, top / 2.0)), "one inside it, could there be");
+    }
+
+    /// Far into a long-running server's count of ticks, a shot flies and a spell lasts just as
+    /// at the start: both go by how long ago a tick was, not by the count itself, which a
+    /// narrow float can no longer tell one tick of from the next.
+    #[test]
+    fn a_shot_flies_the_same_however_high_the_tick() {
+        let class = ClassId::all().find(|c| matches!(c.def().attack.kind, AttackKind::Projectile { .. })).unwrap();
+        let early = Projectile { owner: PeerId::Netcode(1), class, origin: Vec2::ZERO, dir: Vec2::X, spawn_tick: 5, ability: None, crit: false, extra: false, climb: 0.1, lift: 0.0 };
+        // (Odd: a narrow float can't hold this tick itself, let alone a part of the next.)
+        let far: u32 = 3_000_000_001;
+        let late = Projectile { spawn_tick: far, ..early };
+        for flown in [0.0, 0.25, 1.0, 7.5] {
+            let (then, now) = (5.0 + flown, far as TickTime + flown);
+            assert_eq!(projectile_pos(&early, then), projectile_pos(&late, now), "{flown} ticks on");
+            assert_eq!(projectile_height(&early, then), projectile_height(&late, now), "{flown} ticks on");
+        }
+        assert!(projectile_pos(&late, far as TickTime + 0.25) != projectile_pos(&late, far as TickTime), "a part of a tick moves it");
+        let span = crate::protocol::Span { from: far, until: far + 3 };
+        assert!(span.covers(far as TickTime + 2.75) && !span.covers(far as TickTime + 3.0) && !span.covers(far as TickTime - 0.25));
+        assert_eq!(crate::protocol::ticks_since(far as TickTime + 2.5, far), 2.5);
     }
 
     /// A ruined wall on its own across x: open ground either side of it.
@@ -852,8 +902,8 @@ mod tests {
         let over = (top + 0.1 - SHOT_HEIGHT - map().height_at(at - Vec2::X * short)) / (short - 0.5);
         for (climb, stopped) in [(0.0, true), (over, false)] {
             let proj = Projectile { owner: PeerId::Netcode(1), class: bolter(), origin: at - Vec2::X * short, dir: Vec2::X, spawn_tick: 5, ability: None, crit: false, extra: false, climb, lift: map().height_at(at - Vec2::X * short) };
-            let past = (5..100).find(|&tick| projectile_pos(&proj, tick as f32).x > at.x + 1.0).unwrap();
-            let expired = (5..=past).any(|tick| projectile_expired(map(), projectile_pos(&proj, tick as f32), &proj, tick));
+            let past = (5..100).find(|&tick| projectile_pos(&proj, tick as TickTime).x > at.x + 1.0).unwrap();
+            let expired = (5..=past).any(|tick| projectile_expired(map(), projectile_pos(&proj, tick as TickTime), &proj, tick));
             assert_eq!(expired, stopped, "climbing {climb} per meter");
         }
     }
@@ -862,7 +912,7 @@ mod tests {
     fn a_shot_flies_over_a_crate_and_into_a_roof() {
         let yard = crate::map::MapId::Yard.map();
         let shot = |origin: Vec2, dir: Vec2, lift: f32, climb: f32| Projectile { owner: PeerId::Netcode(1), class: bolter(), origin, dir, spawn_tick: 0, ability: None, crit: false, extra: false, climb, lift };
-        let stopped_by = |proj: &Projectile, ticks: u32| (0..ticks).find(|&tick| projectile_expired(yard, projectile_pos(proj, tick as f32), proj, tick)).map(|tick| projectile_pos(proj, tick as f32));
+        let stopped_by = |proj: &Projectile, ticks: u32| (0..ticks).find(|&tick| projectile_expired(yard, projectile_pos(proj, tick as TickTime), proj, tick)).map(|tick| projectile_pos(proj, tick as TickTime));
         // North over the lowest crate from the ground: shots fly over a crate.
         let (t, _) = *yard.crates.iter().find(|&&(_, high)| high == 1).unwrap();
         let level = shot(Vec2::new(Map::center(t).x, -1.0), Vec2::Y, 0.0, 0.0);
@@ -898,14 +948,14 @@ mod tests {
                 let shot = class.def().shot(None).unwrap();
                 let fired = Projectile { owner: PeerId::Netcode(1), class, origin: shot_spawn(pos, dir, shot.radius), dir, spawn_tick: 0, ability: None, crit: false, extra: false, climb, lift: feet };
                 let fired = onto_sight(map(), fired, pos, aside, feet);
-                let off = |tick: f32| line(projectile_pos(&fired, tick), projectile_height(&fired, tick));
+                let off = |tick: TickTime| line(projectile_pos(&fired, tick), projectile_height(&fired, tick));
                 // On the line where it starts, and never off to the side of it.
                 let (across, above) = off(-1.0);
                 assert!(across.abs() < 1e-4 && above.abs() < 1e-4, "{class:?} starts {across} m to the right of the line, {above} m above it");
                 // Its first few seconds (an uncapped one flies on as far as it's aimed).
                 for tick in 0..TICK_HZ as u32 * 3 {
-                    let flown = projectile_flown(&fired, tick as f32);
-                    let (across, above) = off(tick as f32);
+                    let flown = projectile_flown(&fired, tick as TickTime);
+                    let (across, above) = off(tick as TickTime);
                     assert!(across.abs() < 1e-4, "{class:?} {across} m off to the side at {flown} m");
                     // Along it; a throw out to its range, then dropping away under it.
                     let expected = if shot.falls { -0.5 * GRAVITY * ((flown - shot.range).max(0.0) / shot.speed).powi(2) } else { 0.0 };
@@ -926,16 +976,16 @@ mod tests {
         let thrown = |climb| Projectile { owner: PeerId::Netcode(1), class: thrower(), origin, dir, spawn_tick: 0, ability: None, crit: false, extra: false, climb, lift: 0.0 };
         let shot = thrower().def().shot(None).unwrap();
         let lands = |proj: &Projectile| {
-            let down = (0..400).find(|&tick| projectile_expired(map(), projectile_pos(proj, tick as f32), proj, tick)).unwrap();
-            let at = projectile_pos(proj, down as f32);
+            let down = (0..400).find(|&tick| projectile_expired(map(), projectile_pos(proj, tick as TickTime), proj, tick)).unwrap();
+            let at = projectile_pos(proj, down as TickTime);
             assert!(!map().get(Map::tile_of(at)).blocks_shots(), "stopped by a wall at {at}, not the ground");
-            assert!(projectile_height(proj, down as f32) < 0.0, "ended on the ground");
+            assert!(projectile_height(proj, down as TickTime) < 0.0, "ended on the ground");
             (at - origin).dot(dir)
         };
         // Thrown level: level out to its range, then nosing down, down where a thing falling from
         // the hand's height at its speed past there lands (within the tick it lands in).
         let level = thrown(0.0);
-        let past_range = (shot.range / shot.speed * TICK_HZ as f32).ceil();
+        let past_range = (shot.range / shot.speed * TICK_HZ as f32).ceil() as TickTime;
         assert!(projectile_height(&level, past_range - 2.0) == SHOT_HEIGHT && projectile_pitch(&level, past_range + 1.0) < 0.0);
         let expected = shot.range + shot.speed * (2.0 * SHOT_HEIGHT / GRAVITY).sqrt();
         let landed = lands(&level);
@@ -943,7 +993,7 @@ mod tests {
         // Thrown upward it flies past its range before coming down, and isn't spent there.
         let lobbed = thrown(0.005);
         let range_tick = (shot.range / shot.speed * TICK_HZ as f32).ceil() as u32;
-        assert!(!projectile_expired(map(), projectile_pos(&lobbed, range_tick as f32), &lobbed, range_tick));
+        assert!(!projectile_expired(map(), projectile_pos(&lobbed, range_tick as TickTime), &lobbed, range_tick));
         assert!(lands(&lobbed) > landed, "a lob carries farther");
     }
 
@@ -1208,12 +1258,39 @@ mod tests {
         let step = |chilled: &Chilled| move_player(map(), from, &walk, chiller(), &attack, &mut { ability }, &mut Motion::default(), chilled, &default(), 101).distance(from);
         assert!((step(&chilled) - step(&Chilled::default()) * (1.0 - chill.slow)).abs() < 1e-5);
 
-        // A weaker slow doesn't replace a stronger one; the same one again renews it.
+        // A weaker slow that lasts longer is kept beside it: the stronger one is what slows
+        // while both run, each for its own time, and the weaker is what's left after.
+        let mut both = chilled;
+        let weaker = Chill { slow: chill.slow / 2.0, slow_ticks: chill.slow_ticks + 1000, root_ticks: 0, lift_ticks: 0 };
+        both.apply(weaker, 110);
+        assert_eq!(both.speed_factor(111), 1.0 - chill.slow, "the stronger of the two");
+        assert_eq!(both.speed_factor(101 + chill.slow_ticks), 1.0 - weaker.slow, "the weaker, once the stronger is up");
+        assert_eq!(both.speed_factor(111 + weaker.slow_ticks), 1.0, "and then none");
+        // A stronger one for a short while on top of a weaker long one lasts its own time, not theirs.
+        let mut short = Chilled::default();
+        short.apply(weaker, 100);
+        short.apply(Chill { slow: chill.slow, slow_ticks: 10, root_ticks: 0, lift_ticks: 0 }, 100);
+        assert_eq!((short.speed_factor(105), short.speed_factor(111)), (1.0 - chill.slow, 1.0 - weaker.slow));
+        // The same one again renews it, in its own place.
         let mut again = chilled;
-        again.apply(Chill { slow: chill.slow / 2.0, slow_ticks: 1000, root_ticks: 0, lift_ticks: 0 }, 110);
-        assert_eq!(again, chilled);
         again.apply(chill, 110);
-        assert_eq!(again.slowed, crate::protocol::Span { from: 111, until: 111 + chill.slow_ticks });
+        let renewed: Vec<_> = again.slows.iter().filter(|slow| slow.by > 0.0).collect();
+        assert_eq!(renewed.len(), 1);
+        assert_eq!(renewed[0].span, crate::protocol::Span { from: 111, until: 111 + chill.slow_ticks });
+        // More at once than there are places for: the strongest are the ones kept.
+        let mut many = Chilled::default();
+        for n in 1..=crate::protocol::SLOWS as u32 + 2 {
+            many.apply(Chill { slow: 0.1 * n as f32, slow_ticks: 100, root_ticks: 0, lift_ticks: 0 }, 100);
+        }
+        assert!((many.speed_factor(101) - (1.0 - 0.1 * (crate::protocol::SLOWS as f32 + 2.0))).abs() < 1e-6);
+        // With no place left, one another outdoes (as strong and as long) goes before a weaker
+        // one that outlasts them all, so that one still slows once the rest are up.
+        let mut full = Chilled::default();
+        full.apply(Chill { slow: 0.1, slow_ticks: 1000, root_ticks: 0, lift_ticks: 0 }, 100);
+        for n in 2..=crate::protocol::SLOWS as u32 + 1 {
+            full.apply(Chill { slow: 0.1 * n as f32, slow_ticks: 100, root_ticks: 0, lift_ticks: 0 }, 100);
+        }
+        assert!((full.speed_factor(500) - 0.9).abs() < 1e-6, "the lasting weak slow was dropped");
     }
 
     #[test]

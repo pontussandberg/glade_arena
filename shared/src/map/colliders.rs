@@ -502,21 +502,28 @@ impl Map {
         self.stands = (0..self.tiles.len()).map(|i| self.stand_on(self.tile_at(i))).collect();
     }
 
-    /// Where on tile `t` a body stands, if anywhere (`Map::stand`): its middle, or if something
-    /// on the ground there is in the way (a post, a parapet, a fence's rail) the spot nearest it
-    /// that's clear of that, and of the tiles round it no one walks on. None on a tile that
-    /// isn't open ground, or has no room left on it.
-    fn stand_on(&self, t: IVec2) -> Option<Vec2> {
-        if !self.get(t).walkable() {
-            return None;
-        }
+    /// Whether a body on the ground fits at `p` on tile `t`: clear of whatever on the ground
+    /// there is in its way, and of the tiles round it that aren't ground like its own (on dry
+    /// ground, clear of the water too; in water it wades, of what no route runs over).
+    pub(super) fn fits_on(&self, t: IVec2, p: Vec2) -> bool {
+        let dry = self.get(t).walkable();
+        let open = |n: IVec2| if dry { self.get(n).walkable() } else { self.routes_over(self.get(n)) };
         // Clear of a box as a walk's line is (`line_walkable`): out of it grown square by a
         // body's reach.
         let apart = |p: Vec2, lo: Vec2, hi: Vec2| (p.clamp(lo, hi) - p).abs().max_element() >= NAV_RADIUS;
-        let fits = |p: Vec2| {
-            self.colliders_on(t).all(|collider| apart(p, collider.lo, collider.hi) || !collider.in_the_way(p, self.height_at(p)))
-                && STEPS.iter().map(|&d| t + d).all(|n| self.get(n).walkable() || apart(p, Map::center(n) - Vec2::splat(0.5), Map::center(n) + Vec2::splat(0.5)))
-        };
+        self.colliders_on(t).all(|collider| apart(p, collider.lo, collider.hi) || !collider.in_the_way(p, self.height_at(p)))
+            && STEPS.iter().map(|&d| t + d).all(|n| open(n) || apart(p, Map::center(n) - Vec2::splat(0.5), Map::center(n) + Vec2::splat(0.5)))
+    }
+
+    /// Where on tile `t` a body stands, if anywhere (`Map::stand`): its middle, or if something
+    /// on the ground there is in the way (a post, a parapet, a fence's rail) the spot nearest it
+    /// that's clear of that, and of the tiles round it no one walks on. None on a tile no route
+    /// runs over (`routes_over`), or that has no room left on it.
+    fn stand_on(&self, t: IVec2) -> Option<Vec2> {
+        if !self.routes_over(self.get(t)) {
+            return None;
+        }
+        let fits = |p: Vec2| self.fits_on(t, p);
         let c = Map::center(t);
         if fits(c) {
             return Some(c);
@@ -859,17 +866,17 @@ mod tests {
     #[test]
     fn the_steps_worked_out_once_are_the_ones_there_are() {
         for m in maps() {
-            for (t, _) in m.tiles().filter(|&(t, _)| m.walkable(t)) {
+            for (t, _) in m.tiles().filter(|&(t, _)| m.routable(t)) {
                 let fresh: Vec<_> = crate::map::STEPS
                     .iter()
                     .map(|&d| t + d)
                     .filter(|&next| {
                         let d = next - t;
                         let diagonal = d.x != 0 && d.y != 0;
-                        m.walkable(next) && (!diagonal || (m.walkable(t + IVec2::new(d.x, 0)) && m.walkable(t + IVec2::new(0, d.y)))) && m.line_walkable(m.stand(t), m.stand(next))
+                        m.routable(next) && (!diagonal || (m.routable(t + IVec2::new(d.x, 0)) && m.routable(t + IVec2::new(0, d.y)))) && m.walks_between(m.stand(t), m.stand(next), 0.1)
                     })
                     .collect();
-                let worked_out: Vec<_> = m.steps(t).map(|(next, _)| next).collect();
+                let worked_out: Vec<_> = m.steps(t, true).map(|(next, _)| next).collect();
                 assert_eq!(worked_out, fresh, "{:?}: the steps from {t}", m.id);
             }
         }

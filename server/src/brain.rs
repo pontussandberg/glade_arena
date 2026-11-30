@@ -12,7 +12,7 @@ use super::*;
 
 use arena_shared::abilities::AbilitySlot;
 use arena_shared::classes::{Brain, Chill, Shell, Trick};
-use arena_shared::map::{FlowField, Map};
+use arena_shared::map::{Act, FlowField, Map, Pursuit};
 use arena_shared::rooms::{RoomKey, ZOMBIES};
 
 use crate::fx::spawn_fx;
@@ -39,7 +39,7 @@ pub(crate) const VOLATILE_WAVE_BLAST: Boom = Boom { fuse: 20, radius: 2.0, damag
 pub(crate) const SPLITS_INTO: &str = "gnawer";
 pub(crate) const SPLITS_INTO_COUNT: u32 = 3;
 
-/// Server-only: a monster of the waves.
+/// Server-only: a monster of the waves, or a zombie of a match or of practice (worth no bounty).
 #[derive(Component)]
 pub(crate) struct Mob {
     /// Gold for everyone in the run when it dies.
@@ -48,6 +48,8 @@ pub(crate) struct Mob {
     pub(crate) burst: bool,
     /// When each of its tricks may go again.
     pub(crate) ready_at: Vec<u32>,
+    /// When it may use a trick again after its last (`TRICK_PAUSE_TICKS`), whichever that was.
+    tricks_from: u32,
     /// Which way round its prey it closes in from, so a pack surrounds rather than stacks.
     pub(crate) flank: f32,
     pub(crate) enraged: bool,
@@ -56,6 +58,100 @@ pub(crate) struct Mob {
     /// A kiter backs off until the first tick, and may again from the second: in short bursts,
     /// standing its ground in between, so it can be caught.
     retreat: (u32, u32),
+    /// How it gets at its prey: the route, or, with none on foot, the closest spot it can reach on
+    /// foot and a climb from there (`Pursuit`).
+    pursuit: Pursuit,
+    /// Since when it has had no way to its prey (`no_way`, `STUCK_TICKS`).
+    no_way_since: u32,
+    /// Which way its walks have taken it of late, on the whole (`HEADING_EASE`): short when they
+    /// keep turning back on themselves.
+    heading: Vec2,
+}
+
+/// How long a monster may have no way to its prey (`no_way`), without fighting it, before it's
+/// taken for stuck: moved to the lair nearest its prey to come in again (on a map with no
+/// lairs, the start nearest it), and written up (`report_stuck`). A wave only ends when every
+/// monster is dead, and one stuck where the party can't get at it would hold it open for good.
+/// How far a lair must be from where it stands to be moved to, so one stuck at its lair isn't
+/// put back there.
+const STUCK_TICKS: u32 = 20 * TICK_HZ as u32;
+const STUCK_LAIR_AWAY: f32 = 2.0;
+
+/// How much of a monster's heading (`Mob::heading`) each tick's walk makes up, and how much of
+/// one it must keep for a walk to be a way (`no_way`).
+const HEADING_EASE: f32 = 0.05;
+const HEADING_KEPT: f32 = 0.5;
+
+/// Whether a monster after its prey has no way to it this tick, going by what its pursuit told
+/// it to do (`Pursuit::act`): nothing (no route on foot, nowhere to climb from, a climb given
+/// up), or a walk into something, its step one the map lets it take no part of (`steps`: the
+/// step, as the sim walks it), or a walk back the way it came, over and over: pacing on the
+/// spot, its `heading` gone short, every step clear but none getting it anywhere. A step or a
+/// climb the map allows is a way, however little the crowd round it lets it get on: waiting
+/// behind the others, pressing on toward its prey, it keeps its heading, and it's never stuck.
+/// Once it has fallen off a climb it gave up (`fell`: `Pursuit::fell`), nothing it does is,
+/// till it has a route on foot or stands by its prey: walking back to climb again, and the
+/// climb, would otherwise start the clock again each time round.
+fn no_way(act: Act, fell: bool, heading: Vec2, steps: impl FnOnce(Vec2) -> bool) -> bool {
+    fell || match act {
+        Act::Idle => true,
+        Act::Walk(dir) => heading.length() < HEADING_KEPT || !steps(dir),
+        Act::Climb(..) => false,
+    }
+}
+
+/// Where stuck monsters are written up, a line each, to be looked into: this is a failsafe for
+/// something gone wrong in how they find their way, and each one is a case of it. Past the most
+/// it's let grow to, the rest are only in the log, so a map that gets them stuck over and over
+/// can't fill the disk.
+const STUCK_REPORTS: &str = "reports/stuck-monsters.csv";
+const STUCK_REPORTS_MAX_BYTES: u64 = 1 << 20;
+
+/// A monster was found stuck: in the log, and a line in the reports file (written off the
+/// simulation's thread, by one writer, in turn).
+fn report_stuck(map: arena_shared::map::MapId, class: ClassId, at: Vec2, prey: Vec2) {
+    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<String>> = std::sync::OnceLock::new();
+    let name = &class.def().name;
+    warn!(?map, class = name, at = %at, prey = %prey, "a monster stood stuck: moved away to come in again");
+    let line = format!("{},{map:?},{name},{:.2},{:.2},{:.2},{:.2}\n", crate::highscores::today(), at.x, at.y, prey.x, prey.y);
+    let writer = WRITER.get_or_init(|| {
+        let (writer, lines) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut full = false;
+            for line in lines {
+                match write_report(&line) {
+                    Ok(true) => {}
+                    Ok(false) if full => {}
+                    Ok(false) => {
+                        full = true;
+                        warn!(path = STUCK_REPORTS, "the stuck monsters' reports are full: the rest are only in the log");
+                    }
+                    Err(why) => warn!(%why, "the stuck monster couldn't be written up"),
+                }
+            }
+        });
+        writer
+    });
+    let _ = writer.send(line);
+}
+
+/// `line` added to the stuck monsters' reports (headed, if it's the first): whether there was room.
+fn write_report(line: &str) -> std::io::Result<bool> {
+    use std::io::Write as _;
+    let path = std::path::Path::new(STUCK_REPORTS);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let size = std::fs::metadata(path).ok().map(|meta| meta.len());
+    if size.is_some_and(|size| size >= STUCK_REPORTS_MAX_BYTES) {
+        return Ok(false);
+    }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    if size.is_none() {
+        file.write_all(b"date,map,monster,x,y,prey_x,prey_y\n")?;
+    }
+    file.write_all(line.as_bytes())?;
+    Ok(true)
 }
 
 impl Mob {
@@ -64,8 +160,40 @@ impl Mob {
         let tricks = def.map_or(&[][..], |m| &m.tricks[..]);
         // Each trick's first go comes a while in, not all at once.
         let ready_at = tricks.iter().map(|trick| now + trick_every(trick).map_or(0, |every| fastrand::u32(every / 3..=every))).collect();
-        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0) }
+        Mob { bounty, burst: false, ready_at, tricks_from: 0, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default(), no_way_since: now, heading: Vec2::ZERO }
     }
+
+    /// Whether its trick `i` may go off at `now`: its own time has come (`ready_at`), and unless
+    /// it's one that comes over the monster (`comes_over`), the pause after its last trick is over.
+    fn may_trick(&self, i: usize, comes_over: bool, now: u32) -> bool {
+        now >= self.ready_at.get(i).copied().unwrap_or(0) && (comes_over || now >= self.tricks_from)
+    }
+
+    /// Its trick `i` went off at `now`: not again for `every` (if it's one that goes off now and
+    /// then), and none of its others for a short while (`TRICK_PAUSE_TICKS`).
+    fn tricked(&mut self, i: usize, every: Option<u32>, now: u32) {
+        self.wait(i, every, now);
+        self.tricks_from = now + TRICK_PAUSE_TICKS;
+    }
+
+    /// Its trick `i`'s time came at `now`, whether or not there was anything for it to do: not
+    /// again for `every`.
+    fn wait(&mut self, i: usize, every: Option<u32>, now: u32) {
+        if let (Some(every), Some(at)) = (every, self.ready_at.get_mut(i)) {
+            *at = now + every;
+        }
+    }
+}
+
+/// How long a monster waits after any trick of its before it uses another, each still keeping
+/// to its own time (`Mob::ready_at`): two that come due together go off one after the other,
+/// never on one tick. Its plain attack is no trick, and neither waits nor is waited for.
+const TRICK_PAUSE_TICKS: u32 = TICK_HZ as u32;
+
+/// Whether a trick is something that comes over the monster rather than something it uses: it
+/// doesn't wait for the pause between tricks (`TRICK_PAUSE_TICKS`), nor start one.
+fn comes_over(trick: &Trick) -> bool {
+    matches!(trick, Trick::Enrage { .. })
 }
 
 /// How often a trick that goes off now and then does.
@@ -88,6 +216,8 @@ pub(crate) struct Fields(HashMap<RoomKey, (u32, Vec<IVec2>, FlowField)>);
 
 /// How far a mortar throws.
 const MORTAR_REACH: f32 = 14.0;
+/// How near its prey must be, and in sight, for a summoner to call its own up.
+const SUMMON_REACH: f32 = 14.0;
 
 /// Where a volley of `count` shells comes down: the first right on `target`, the rest round it
 /// `scatter` out (from `angle`), evenly as far as open ground allows, each on a spot of its own: one
@@ -121,13 +251,15 @@ pub(crate) enum Deed {
     Mortar { by: By, from: Vec2, at: Vec2, radius: f32, damage: i32, fuse: u32, shell: Shell },
     /// Gone from `from`, there at `to`, leaving `leaves` damage behind (`Trick::Blink`).
     Blink { by: By, entity: Entity, from: Vec2, to: Vec2, leaves: i32 },
+    /// A step of a climb: on to `to` (`Mob::climbing`), a little at a time so it reads as climbing.
+    ClimbStep { entity: Entity, to: Vec2, feet: f32 },
 }
 
 /// Server-only: deeds to do this tick.
 #[derive(Resource, Default)]
 pub(crate) struct Deeds(Vec<Deed>);
 
-type Prey<'w, 's> = Query<'w, 's, (&'static Pos, &'static InRoom, &'static Team), (With<PlayerId>, Without<Zombie>, Without<Untouchable>, Without<Sheltered>, InPlay)>;
+type Prey<'w, 's> = Query<'w, 's, (&'static Pos, &'static InRoom, &'static Team, &'static Motion), (With<PlayerId>, Without<Zombie>, Without<Untouchable>, Without<Sheltered>, Without<crate::dummies::Dummy>, InPlay)>;
 
 /// Each monster's think: whom it goes for, where it walks, whether it attacks, and its tricks.
 #[allow(clippy::type_complexity)]
@@ -138,7 +270,7 @@ pub(super) fn think(
     mut fields: ResMut<Fields>,
     mut deeds: ResMut<Deeds>,
     mut mobs: Query<
-        (Entity, &PlayerId, &ClassId, (&Pos, &Motion), (&InRoom, &Team), &mut PlayerInput, &Cooldowns, (&Health, &MaxHealth), &mut Mob, Option<&Might>, &mut Hasted),
+        (Entity, &PlayerId, &ClassId, (&Pos, &Motion), (&InRoom, &Team), &mut PlayerInput, (&Cooldowns, Option<&Chilled>), (&Health, &MaxHealth), &mut Mob, Option<&Might>, &mut Hasted),
         InPlay,
     >,
     prey: Prey,
@@ -153,7 +285,9 @@ pub(super) fn think(
         if fields.0.get(&room.key).is_some_and(|(at, ..)| now < at + FIELD_EVERY_TICKS) {
             continue;
         }
-        let mut tiles: Vec<IVec2> = prey.iter().filter(|(_, r, _)| *r == room).map(|(p, ..)| Map::tile_of(p.0)).collect();
+        // Toward the prey a route can run to: one up on something is climbed to (`Pursuit`).
+        let map = lobby.map(room);
+        let mut tiles: Vec<IVec2> = prey.iter().filter(|(p, r, _, at)| *r == room && map.on_foot(p.0, at.height)).map(|(p, ..)| Map::tile_of(p.0)).collect();
         tiles.sort_by_key(|t| (t.x, t.y));
         tiles.dedup();
         match fields.0.get_mut(&room.key) {
@@ -171,53 +305,108 @@ pub(super) fn think(
             *raised_count.entry(raiser).or_default() += 1;
         }
     }
-    for (entity, id, class, (pos, motion), (room, team), mut input, cooldowns, (health, max), mut mob, might, mut hasted) in &mut mobs {
+    for (entity, id, class, (pos, motion), (room, team), mut input, (cooldowns, chilled), (health, max), mut mob, might, mut hasted) in &mut mobs {
         let def = class.def();
         let Some(mob_def) = def.mob.as_ref() else { continue };
         let map = lobby.map(room);
         let might = crate::combat::might_of(might);
         let side = (*room, *team);
+        input.walk = Vec2::ZERO;
+        input.fire = false;
         let target = prey
             .iter()
-            .filter(|(_, r, t)| *r == room && t.0 != ZOMBIES)
-            .map(|(p, ..)| p.0)
-            .min_by(|a, b| a.distance_squared(pos.0).total_cmp(&b.distance_squared(pos.0)));
-        let Some(target) = target else {
+            .filter(|(_, r, t, _)| *r == room && t.0 != ZOMBIES)
+            .map(|(p, .., at)| (p.0, at.height))
+            .min_by(|a, b| a.0.distance_squared(pos.0).total_cmp(&b.0.distance_squared(pos.0)));
+        let Some((target, target_feet)) = target else {
+            // Nothing to go for: standing is waiting, not being stuck.
+            mob.no_way_since = now;
             input.move_to = None;
             continue;
         };
         let to = target - pos.0;
         let dist = to.length();
-        let sees = map.shot_clear((pos.0, map.height_at(pos.0)), (target, map.height_at(target)));
+        let sees = map.shot_clear((pos.0, motion.height), (target, target_feet));
+        // Whether a strike from where it stands would come through its prey, as high or low as
+        // that is (a shot flies up to it or down): one up on a roof isn't struck from under it.
+        let level = def.attack.kind.shot().is_some() || arena_shared::sim::swing_reaches(motion.height, target_feet, 1.0);
         // Where it can hit from: a little inside its reach, so it lands on prey that stands still.
         let reach = match def.attack.kind.shot() {
             Some(shot) => shot.edge_reach() * 0.85,
             None => def.attack.hit_span(false).map_or(1.0, |(_, far)| far) * 0.8,
         };
-        let walk_to = |goal: Vec2| -> Option<Vec2> {
-            if map.line_walkable(pos.0, goal) {
-                return Some(goal);
-            }
-            fields.0.get(&room.key).and_then(|(.., field)| map.downhill(field, pos.0))
+        // Its way to the prey: the route when there is one; else to the closest spot it can reach on
+        // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
+        let field = fields.0.get(&room.key).map(|(.., field)| field);
+        let act = mob.pursuit.act(map, field, (pos.0, motion.height), (target, target_feet), now);
+        if let Act::Walk(dir) = act {
+            mob.heading = mob.heading.lerp(dir, HEADING_EASE);
+        }
+        // Stuck (`STUCK_TICKS`): to the lair nearest its prey, to come at it afresh from there.
+        // Standing in reach of prey it can see, and strike as high or low as it is, is fighting,
+        // not being stuck, and so is having a way to it (`no_way`): the clock starts again. Under
+        // prey up on a roof, with no way up, it isn't. Nor is waiting for prey in the air over
+        // ground nothing stands on (leaping a chasm) to land, which it doesn't climb out after.
+        let fights = dist <= reach && sees && level;
+        let leaps = map.unstandable(Map::tile_of(target));
+        if fights || leaps || !no_way(act, mob.pursuit.fell(), mob.heading, |dir| map.step_clear(pos.0, dir, def.move_speed * TICK_DT)) {
+            mob.no_way_since = now;
+        } else if now.saturating_sub(mob.no_way_since) >= STUCK_TICKS
+            && let Some(lair) = (if map.lairs.is_empty() { &map.spawn_points } else { &map.lairs })
+                .iter()
+                .copied()
+                .filter(|lair| lair.distance(pos.0) > STUCK_LAIR_AWAY)
+                .min_by(|a, b| a.distance_squared(target).total_cmp(&b.distance_squared(target)))
+        {
+            report_stuck(lobby.map_id(room), *class, pos.0, target);
+            mob.no_way_since = now;
+            mob.pursuit = Pursuit::default();
+            input.move_to = None;
+            deeds.0.push(Deed::ClimbStep { entity, to: lair, feet: map.height_at(lair) });
+            continue;
+        }
+        let (way, climb) = match act {
+            Act::Walk(dir) => (dir, None),
+            Act::Climb(to, feet) => (Vec2::ZERO, Some((to, feet))),
+            Act::Idle => (Vec2::ZERO, None),
+        };
+        let walk_to = |input: &mut PlayerInput, _goal: Vec2| {
+            input.move_to = None;
+            input.walk = way;
         };
         // Close in from its own side of the prey.
         let flanked = target + Vec2::from_angle(mob.flank) * (reach * 0.5).min(1.2);
         match mob_def.brain {
-            Brain::Chase if dist <= reach && sees => {
+            Brain::Chase if dist <= reach && sees && level => {
                 input.move_to = None;
                 input.aim = to;
                 input.fire = true;
             }
-            Brain::Chase => input.move_to = walk_to(if dist < 5.0 { flanked } else { target }),
+            Brain::Chase => walk_to(&mut input, if dist < 5.0 { flanked } else { target }),
             Brain::Kite { keep } if dist < keep * 0.55 && (now < mob.retreat.0 || now >= mob.retreat.1) => {
                 if now >= mob.retreat.0 {
                     mob.retreat = (now + RETREAT_TICKS, now + RETREAT_EVERY_TICKS);
                 }
                 // Too close: back off, sideways along a wall if it must.
                 let away = (-to).normalize_or_zero();
-                let back = [away, away.perp(), -away.perp()].into_iter().map(|d| pos.0 + d * 3.0).find(|p| map.walkable_at(*p) && map.line_walkable(pos.0, *p));
+                let ways = [away, away.perp(), -away.perp()];
+                let back = ways.into_iter().map(|d| pos.0 + d * 3.0).find(|p| map.walkable_at(*p) && map.line_walkable(pos.0, *p));
                 input.move_to = back;
-                if back.is_none() && sees {
+                // Standing in waded water (a walk to a point is routed over dry ground only), the
+                // same ways as far as it could walk them from its feet, walked as a direction,
+                // which the sim wades. Not up on something there: it stands where it is.
+                let tile = Map::tile_of(pos.0);
+                let wading = back.is_none() && map.routable(tile) && !map.walkable(tile) && map.on_foot(pos.0, motion.height);
+                let wade = if wading {
+                    ways.into_iter().find(|d| {
+                        let spot = pos.0 + *d * 3.0;
+                        map.routable(Map::tile_of(spot)) && map.line_walkable_at(pos.0, spot, motion.height)
+                    })
+                } else {
+                    None
+                };
+                input.walk = wade.unwrap_or_default();
+                if back.is_none() && wade.is_none() && sees {
                     input.aim = to;
                     input.fire = true;
                 }
@@ -227,24 +416,44 @@ pub(super) fn think(
                 input.aim = to;
                 input.fire = dist <= reach;
                 if !input.fire {
-                    input.move_to = walk_to(target);
+                    walk_to(&mut input, target);
                 }
             }
-            Brain::Kite { .. } => input.move_to = walk_to(target),
+            Brain::Kite { .. } => walk_to(&mut input, target),
+        }
+        // Winding up or striking: it stands its ground.
+        if input.fire {
+            input.walk = Vec2::ZERO;
+        }
+        // Climbing, it does nothing on foot. One that shoots hangs where it is on the way while
+        // it has a shot; one that strikes climbs on till it stands by its prey.
+        if let Some((to, feet)) = climb {
+            input.move_to = None;
+            input.walk = Vec2::ZERO;
+            input.fire &= def.attack.kind.shot().is_some();
+            let (to, feet) = if input.fire { (pos.0, motion.height) } else { (to, feet) };
+            deeds.0.push(Deed::ClimbStep { entity, to, feet });
         }
         for (i, trick) in mob_def.tricks.iter().enumerate() {
-            if now < mob.ready_at.get(i).copied().unwrap_or(0) {
+            if !mob.may_trick(i, comes_over(trick), now) {
                 continue;
             }
             let every = trick_every(trick);
-            let mut fired = false;
+            // Whether its time is used up (`Mob::wait`), and whether it did anything
+            // (`Mob::tricked`): a summoner with all it may have up has nothing to call.
+            let (mut fired, mut used) = (false, false);
             match trick {
                 Trick::Lunge { slot, within } => {
                     let slot = AbilitySlot(*slot);
                     let ready = def.ability(slot).is_some_and(|a| now >= cooldowns.usable_at(slot, a));
-                    if ready && sees && dist > 2.0 && dist < *within {
+                    // Not rooted or knocked up, which drops the dash unused (`abilities::step`):
+                    // ordered anyway, it would hold its other tricks up for nothing.
+                    let held = chilled.is_some_and(|c| c.rooted_at(now) || c.lifted_at(now));
+                    // Not off the face of what it's climbing.
+                    if ready && !held && sees && climb.is_none() && dist > 2.0 && dist < *within {
                         // Through its prey, not just up to it.
                         input.order_cast(slot, to + to.normalize_or_zero() * 1.5);
+                        used = true;
                     }
                 }
                 Trick::Slam { slot, within } => {
@@ -252,31 +461,39 @@ pub(super) fn think(
                     let ready = def.ability(slot).is_some_and(|a| now >= cooldowns.usable_at(slot, a));
                     if ready && dist < *within {
                         input.order_cast(slot, to);
+                        used = true;
                     }
                 }
                 Trick::Burst { within, damage, radius, color } if dist < *within && !mob.burst => {
                     mob.burst = true;
+                    used = true;
                     let by = By { id: id.0, class: *class, side, source: Source::Trick };
                     deeds.0.push(Deed::Burst { by, entity, at: pos.0, radius: *radius, damage: mighty(*damage, might), color: *color });
                 }
                 Trick::Burst { .. } => {}
-                Trick::Summon { class: kind, count, max, .. } => {
+                // Only with prey near and in sight, as its other attacks are: not across the map.
+                Trick::Summon { class: kind, count, max, .. } if sees && dist < SUMMON_REACH => {
                     fired = true;
                     let up = raised_count.get(&entity).copied().unwrap_or(0);
                     if up < *max
                         && let Some(kind) = ClassId::by_key(kind)
                     {
+                        used = true;
                         let count = (*count).min(max - up);
                         deeds.0.push(Deed::Summon { room: *room, class: kind, count, at: pos.0, might, raiser: entity });
                     }
                 }
+                Trick::Summon { .. } => {}
                 Trick::Mend { radius, amount, .. } => {
-                    fired = true;
+                    (fired, used) = (true, true);
                     deeds.0.push(Deed::Mend { room: *room, at: pos.0, radius: *radius, amount: *amount });
                 }
+                // A ring goes out every way, so it's held till there's prey it could reach and see
+                // (a fan is thrown at its prey already).
+                Trick::Ring { .. } if !(sees && def.attack.kind.shot().is_some_and(|shot| dist <= shot.edge_reach())) => {}
                 Trick::Ring { count, .. } | Trick::Fan { count, .. } => {
                     let Some(shot) = def.attack.kind.shot().filter(|_| *count > 0) else { continue };
-                    fired = true;
+                    (fired, used) = (true, true);
                     let (from, step) = match trick {
                         Trick::Fan { spread, .. } => (to.to_angle() - spread / 2.0, spread / count.saturating_sub(1).max(1) as f32),
                         _ => (mob.flank, TAU / *count as f32),
@@ -293,26 +510,29 @@ pub(super) fn think(
                 Trick::Mortar { damage, radius, fuse_ticks, count, scatter, shell, .. } => {
                     // Only at prey it can reach with a throw.
                     if dist < MORTAR_REACH {
-                        fired = true;
+                        (fired, used) = (true, true);
                         let by = By { id: id.0, class: *class, side, source: Source::Trick };
                         for at in shell_spots(map, target, *count, *scatter, mob.flank) {
                             deeds.0.push(Deed::Mortar { by, from: pos.0, at, radius: *radius, damage: mighty(*damage, might), fuse: *fuse_ticks, shell: *shell });
                         }
                     }
                 }
-                Trick::Blink { within, distance, leaves, .. } if dist < *within => {
+                // Not while climbing: it would land with its feet held as high as the climb's.
+                Trick::Blink { within, distance, leaves, .. } if dist < *within && climb.is_none() => {
                     // As far away from its prey as there's open ground for: straight away first,
                     // then turning further round, the whole way if it must, then a shorter hop.
-                    // Never through a wall, nor into somewhere it can't be got at.
+                    // Never through a wall, nor into somewhere it can't be got at: onto open
+                    // ground, along a line it could walk from as high as its feet are (out of
+                    // water it wades in, down off what it stands on).
                     let away = (-to).normalize_or(Vec2::X);
                     let turns = (0..12).map(|n| (n as f32 / 2.0).ceil() * if n % 2 == 0 { 1.0 } else { -1.0 } * TAU / 12.0);
                     let spot = [*distance, *distance * 0.6]
                         .into_iter()
                         .flat_map(|reach| turns.clone().map(move |turn| (reach, turn)))
                         .map(|(reach, turn)| pos.0 + away.rotate(Vec2::from_angle(turn)) * reach)
-                        .find(|spot| map.walkable_at(*spot) && map.line_walkable(pos.0, *spot) && spot.distance(target) > *within);
+                        .find(|spot| map.walkable_at(*spot) && map.line_walkable_at(pos.0, *spot, motion.height) && spot.distance(target) > *within);
                     if let Some(to) = spot {
-                        fired = true;
+                        (fired, used) = (true, true);
                         input.move_to = None;
                         input.fire = false;
                         let by = By { id: id.0, class: *class, side, source: Source::Trick };
@@ -324,13 +544,15 @@ pub(super) fn think(
                     if !mob.enraged && (health.0 as f32) < below * max.0 as f32 {
                         mob.enraged = true;
                         hasted.0 = Span { from: now + 1, until: u32::MAX };
-                        commands.entity(entity).insert(Might(might * 1.3));
+                        commands.entity(entity).try_insert(Might(might * 1.3));
                         spawn_fx(&mut commands, *room, Fx::at(FxKind::Blast(FxColor::Blood), pos.0, 3.0, now, 16));
                     }
                 }
             }
-            if fired && let (Some(every), Some(at)) = (every, mob.ready_at.get_mut(i)) {
-                *at = now + every;
+            if used {
+                mob.tricked(i, every, now);
+            } else if fired {
+                mob.wait(i, every, now);
             }
             // Gone from here: its other tricks wait for it to be there (they'd go off from here).
             if fired && matches!(trick, Trick::Blink { .. }) {
@@ -390,12 +612,15 @@ pub(super) fn do_deeds(
                 arm(&mut commands, &mut pending, now, shell, warning);
             }
             Deed::Blink { by, entity, from, to, leaves } => {
-                commands.entity(entity).insert(Pos(to));
+                commands.entity(entity).try_insert(Pos(to));
                 spawn_fx(&mut commands, by.side.0, Fx::between(FxKind::Blink, from, to, 1.0, now, 12));
                 if leaves > 0 {
                     let left = Delayed { by, at: from, radius: BLINK_LEAVES_RADIUS, damage: leaves, chill: Chill::default(), fire_at: now + BLINK_LEAVES_FUSE, look: FxKind::Blast(FxColor::Void) };
                     arm(&mut commands, &mut pending, now, left, FxKind::Warn(FxColor::Void));
                 }
+            }
+            Deed::ClimbStep { entity, to, feet } => {
+                commands.entity(entity).try_insert((Pos(to), Motion::held(feet)));
             }
             Deed::Shots { side, shots, might } => {
                 for shot in shots {
@@ -412,21 +637,23 @@ const ELBOW_ROOM: f32 = 0.85;
 const NUDGE: f32 = 0.06;
 
 /// Monsters don't stand in each other: crowding ones are nudged apart (where the ground lets
-/// them), so a pack spreads round its prey instead of piling into one body.
-pub(super) fn spread_out(lobby: Res<Lobby>, mut mobs: Query<(&mut Pos, &InRoom, &ClassId, &Dashing), (With<Mob>, InPlay)>) {
+/// them walk from as high as their feet are: wading and up on a roof too), so a pack spreads
+/// round its prey instead of piling into one body. One clear over or under another (up on a
+/// roof, on the face of what it climbs) isn't crowded by it.
+pub(super) fn spread_out(lobby: Res<Lobby>, mut mobs: Query<(&mut Pos, &Motion, &InRoom, &ClassId, &Dashing), (With<Mob>, InPlay)>) {
     // By room: each is only ever crowded by those in its own.
-    let mut by_room: HashMap<RoomKey, Vec<(usize, Vec2, f32)>> = HashMap::new();
-    for (i, (pos, room, class, _)) in mobs.iter().enumerate() {
-        by_room.entry(room.key).or_default().push((i, pos.0, class.def().size()));
+    let mut by_room: HashMap<RoomKey, Vec<(usize, Vec2, f32, f32)>> = HashMap::new();
+    for (i, (pos, motion, room, class, _)) in mobs.iter().enumerate() {
+        by_room.entry(room.key).or_default().push((i, pos.0, class.def().size(), motion.height));
     }
-    for (i, (mut pos, room, class, dashing)) in mobs.iter_mut().enumerate() {
+    for (i, (mut pos, motion, room, class, dashing)) in mobs.iter_mut().enumerate() {
         if dashing.0.is_some() {
             continue;
         }
         let size = class.def().size();
         let mut push = Vec2::ZERO;
-        for &(j, other, other_size) in by_room.get(&room.key).map_or(&[][..], |v| &v[..]) {
-            if i == j {
+        for &(j, other, other_size, other_feet) in by_room.get(&room.key).map_or(&[][..], |v| &v[..]) {
+            if i == j || clear_over((motion.height, size), (other_feet, other_size)) {
                 continue;
             }
             let apart = pos.0 - other;
@@ -441,11 +668,17 @@ pub(super) fn spread_out(lobby: Res<Lobby>, mut mobs: Query<(&mut Pos, &InRoom, 
         let push = push.clamp_length_max(NUDGE);
         if push != Vec2::ZERO {
             let next = pos.0 + push;
-            if lobby.map(room).line_walkable(pos.0, next) {
+            if lobby.map(room).shove_walkable_at(pos.0, next, motion.height) {
                 pos.0 = next;
             }
         }
     }
+}
+
+/// Whether a body with its feet `feet` high, `size` its size, and another are clear over or
+/// under each other: the feet of one up over the other's head. Such don't crowd each other.
+fn clear_over((feet, size): (f32, f32), (other_feet, other_size): (f32, f32)) -> bool {
+    feet >= other_feet + BODY_HEIGHT * other_size || other_feet >= feet + BODY_HEIGHT * size
 }
 
 /// How much of two bodies' hit widths they insist on between their centers (soft collision:
@@ -455,8 +688,9 @@ const GIVE_RATE: f32 = 0.08;
 
 /// Heroes and monsters don't stand inside each other: a hero (a player's fighter, a replay bot)
 /// overlapping anyone -- or anyone overlapping a hero -- gives way, a step a tick, where the
-/// ground lets it. Soft, not solid: half their hit widths between centers, slow enough that a
-/// dash or a shove still drives through, and one jumped clear over another passes freely.
+/// ground lets it walk from as high as its feet are (wading and up on a roof too). Soft, not
+/// solid: half their hit widths between centers, slow enough that a dash or a shove still
+/// drives through, and one jumped clear over another passes freely.
 /// Monsters among themselves keep their own elbow room (`spread_out`); dummies, decoys and the
 /// shopkeeper stand where they're put.
 #[allow(clippy::type_complexity)]
@@ -479,8 +713,7 @@ pub(super) fn press_apart(
         let (hero, size) = (player || replay, class.def().hit_size(elite));
         let mut push = Vec2::ZERO;
         for &(other_body, other, other_size, other_feet, other_hero) in by_room.get(&room.key).map_or(&[][..], |v| &v[..]) {
-            let over = motion.height >= other_feet + BODY_HEIGHT * other_size || other_feet >= motion.height + BODY_HEIGHT * size;
-            if body == other_body || !(hero || other_hero) || over {
+            if body == other_body || !(hero || other_hero) || clear_over((motion.height, size), (other_feet, other_size)) {
                 continue;
             }
             let apart = pos.0 - other;
@@ -494,7 +727,7 @@ pub(super) fn press_apart(
         let push = push.clamp_length_max(GIVE_RATE);
         if push != Vec2::ZERO {
             let next = pos.0 + push;
-            if lobby.map(room).line_walkable(pos.0, next) {
+            if lobby.map(room).shove_walkable_at(pos.0, next, motion.height) {
                 pos.0 = next;
             }
         }
@@ -524,5 +757,119 @@ mod tests {
         }
         assert_eq!(shell_spots(map, open, 5, 3.0, 0.4).len(), 5, "out in the open, all of them");
         assert_eq!(shell_spots(map, open, 1, 3.0, 0.4), vec![open]);
+    }
+
+    /// Tricks that come due together go off a pause apart, one a tick at most, each as soon as
+    /// the pause lets it; one's own time still holds it back after that, and what comes over a
+    /// monster (`comes_over`) neither waits nor is waited for.
+    #[test]
+    fn tricks_go_off_a_pause_apart() {
+        let lich = ClassId::by_key("pale_lich").unwrap();
+        let tricks = &lich.def().mob.as_ref().unwrap().tricks;
+        assert!(tricks.len() >= 3 && !tricks.iter().any(comes_over), "the lich's tricks have changed: {tricks:?}");
+        let start = 1000;
+        let mut mob = Mob::new(lich, start, 0, None);
+        // All due at once, as `think` goes through them each tick: every one goes off whenever
+        // it may.
+        mob.ready_at.iter_mut().for_each(|at| *at = start);
+        let every = 3 * TRICK_PAUSE_TICKS + 5;
+        let mut went: Vec<(u32, usize)> = Vec::new();
+        for now in start..start + 8 * TRICK_PAUSE_TICKS {
+            for i in 0..tricks.len() {
+                if mob.may_trick(i, false, now) {
+                    mob.tricked(i, Some(every), now);
+                    went.push((now, i));
+                }
+            }
+        }
+        assert_eq!(went[..3], [(start, 0), (start + TRICK_PAUSE_TICKS, 1), (start + 2 * TRICK_PAUSE_TICKS, 2)], "not one after the other, a pause apart");
+        assert!(went.windows(2).all(|pair| pair[1].0 - pair[0].0 >= TRICK_PAUSE_TICKS), "two tricks within the pause: {went:?}");
+        // The first again only once its own time is over, though the pause was over sooner.
+        assert_eq!(went[3], (start + every, 0), "its own time didn't hold it: {went:?}");
+        // What comes over it goes off in the pause; a trick with nothing to do starts none.
+        let now = went.last().unwrap().0 + 1;
+        mob.ready_at.iter_mut().for_each(|at| *at = now);
+        assert!(!mob.may_trick(1, false, now) && mob.may_trick(1, true, now));
+        let now = now + TRICK_PAUSE_TICKS;
+        mob.wait(1, Some(every), now);
+        assert!(!mob.may_trick(1, false, now) && mob.may_trick(2, false, now), "a trick that did nothing held the others up");
+    }
+
+    /// A monster has no way when its pursuit has nothing for it, or walks it into something the
+    /// map lets it take no step into, or back and forth on the spot, or has fallen off a climb it
+    /// gave up. A step the map allows is a way whoever stands in it, and so is a climb.
+    #[test]
+    fn only_one_with_no_way_is_stuck() {
+        let map = MapId::Wilds.map();
+        let step = 0.07;
+        let steps = |pos: Vec2| move |dir: Vec2| map.step_clear(pos, dir, step);
+        let open = map.shop.unwrap() + Vec2::new(0.0, -4.0);
+        assert!(no_way(Act::Idle, false, Vec2::X, steps(open)), "with nothing to do it has no way");
+        for dir in [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y, Vec2::ONE.normalize()] {
+            assert!(!no_way(Act::Walk(dir), false, dir, steps(open)), "a step over open ground is a way: {dir}");
+            assert!(no_way(Act::Walk(dir), false, dir * 0.1, steps(open)), "pacing back and forth, a step is no way: {dir}");
+            assert!(no_way(Act::Walk(dir), true, dir, steps(open)), "fallen off a climb, a step is no way: {dir}");
+        }
+        assert!(!no_way(Act::Climb(open, 1.0), false, Vec2::ZERO, steps(open)), "a climb is a way");
+        assert!(no_way(Act::Climb(open, 1.0), true, Vec2::ZERO, steps(open)), "fallen off a climb, climbing again is no way");
+        // Hard up against the forest at the map's edge, as far as it could walk: on into it
+        // there's no step to take, back out or along it there is.
+        let edge = map.tiles().map(|(t, _)| t).find(|t| map.walkable(*t) && map.get(*t + IVec2::X) == arena_shared::map::Tile::Forest).expect("ground by the forest");
+        let mut at = Map::center(edge);
+        while map.step_clear(at, Vec2::X, step) {
+            at += Vec2::X * map.step_taken(at, Vec2::X, step);
+        }
+        assert!(no_way(Act::Walk(Vec2::X), false, Vec2::X, steps(at)), "into the forest is no way");
+        assert!(!no_way(Act::Walk(Vec2::NEG_X), false, Vec2::NEG_X, steps(at)), "back out from the forest is a way");
+
+        // A few seconds of walking after its prey from `at`, its heading kept as `think` keeps
+        // it: walked as the sim walks it, or held where it is by a crowd. How many of the last
+        // second's ticks it had no way.
+        let walking = |at: Vec2, prey: Vec2, held: bool| {
+            let field = map.flow_field([Map::center(Map::tile_of(prey))]);
+            let (mut pursuit, mut pos, mut heading) = (Pursuit::default(), at, Vec2::ZERO);
+            let second = TICK_HZ as u32;
+            (0..3 * second)
+                .filter(|&now| {
+                    let act = pursuit.act(map, Some(&field), (pos, map.height_at(pos)), (prey, map.height_at(prey)), now);
+                    if let Act::Walk(dir) = act {
+                        heading = heading.lerp(dir, HEADING_EASE);
+                    }
+                    let none = no_way(act, false, heading, steps(pos));
+                    if let Act::Walk(dir) = act
+                        && !held
+                    {
+                        let walk = dir * step;
+                        pos = [walk, walk.with_y(0.0), walk.with_x(0.0)].into_iter().map(|s| pos + s).find(|&n| map.line_walkable_at(pos, n, map.height_at(pos))).unwrap_or(pos);
+                    }
+                    none && now >= 2 * second
+                })
+                .count()
+        };
+        // Held back by a crowd on open ground, it still has a way every tick.
+        assert_eq!(walking(open, open + Vec2::new(5.0, 0.0), true), 0, "held back by a crowd, it has a way");
+        // Where the walk audit stalls, behind a boulder (`Map::pursue_dir`), its pursuit walks it
+        // back and forth on the spot, a clear step each way: no way, every tick.
+        let (at, prey) = (Vec2::new(23.533035, -26.587568), Vec2::new(30.624933, -24.204006));
+        assert_eq!(walking(at, prey, false), TICK_HZ as usize, "pacing behind the boulder, it has no way");
+
+        // Up on something after prey up on something else, it climbs after it. Given up hanging
+        // off a face, it falls, and nothing is a way till it has a route on foot again.
+        let hold = MapId::Hold.map();
+        let perches: Vec<(Vec2, f32)> =
+            hold.tiles().map(|(t, _)| (Map::center(t), hold.surface_at(Map::center(t), f32::INFINITY))).filter(|&(p, top)| top.is_finite() && !hold.on_foot(p, top)).collect();
+        let (perch, top) = perches[0];
+        let up_there = *perches.iter().find(|(p, _)| p.distance(perch) > 3.0).expect("another perch");
+        let mut pursuit = Pursuit::default();
+        let act = pursuit.act(hold, None, (perch, top), up_there, 0);
+        assert!(matches!(act, Act::Climb(..)) && !pursuit.fell(), "up on a perch, it climbs after its prey: {act:?}");
+        let act = pursuit.act(hold, None, (perch, top + 1.0), up_there, arena_shared::map::CLIMB_GIVE_UP_TICKS);
+        assert!(act == Act::Idle && pursuit.fell(), "given up hanging, it falls: {act:?}");
+        let ground: Vec<Vec2> = hold.tiles().filter(|&(t, _)| hold.routable(t) && hold.on_foot(hold.stand(t), hold.height_at(hold.stand(t)))).map(|(t, _)| hold.stand(t)).collect();
+        let to = ground[0];
+        let field = hold.flow_field([to]);
+        let from = *ground.iter().find(|p| p.distance(to) > 3.0 && hold.routed(&field, **p)).expect("ground with a route to it");
+        let act = pursuit.act(hold, Some(&field), (from, hold.height_at(from)), (to, hold.height_at(to)), arena_shared::map::CLIMB_GIVE_UP_TICKS + 1);
+        assert!(matches!(act, Act::Walk(_)) && !pursuit.fell(), "with a route on foot it has a way again: {act:?}");
     }
 }

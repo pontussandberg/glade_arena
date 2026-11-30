@@ -263,7 +263,7 @@ pub(super) fn tick_items(
                 Item::WispLantern => {
                     let (count, damage, orbit, again) = items::wisp_lantern(level);
                     for wisp in 0..count {
-                        let at = pos.0 + wisp_offset(now as f32, wisp, count, orbit);
+                        let at = pos.0 + wisp_offset(now as TickTime, wisp, count, orbit);
                         let mut struck = Vec::new();
                         let resting = |target: PeerId, state: &ItemState| state.wisp_hits.iter().any(|&(w, p, _)| w == wisp && p == target);
                         strike(&mut commands, &mut log, now, &mut targets, by(item), Blow::ability(damage, Chill::default()), |target, p, size| {
@@ -298,12 +298,13 @@ pub(super) fn tick_items(
     zones.0.retain(|zone| zone.until > now);
     for zone in &zones.0 {
         if zone.pull > 0.0 {
-            // Only its maker's foes, as its pulse hurts (never them, nor the sheltered).
-            for (entity, id, (room, team), pos, health, .., (sheltered, decoy, _, class, elite)) in targets.iter() {
+            // Only its maker's foes, as its pulse hurts (never them, nor the sheltered): each as
+            // far as it could walk from as high as its feet are, wading or up on a roof too.
+            for (entity, id, (room, team), pos, health, .., (sheltered, decoy, motion, class, elite)) in targets.iter() {
                 if health.0 > 0 && !sheltered && id.0 != zone.by.id && !owns(zone.by.id, decoy) && foes(zone.by.side, (*room, *team)) && pos.0.distance(zone.at) <= zone.radius + PLAYER_RADIUS * class.def().hit_size(elite) {
                     let next = pos.0.move_towards(zone.at, zone.pull * TICK_DT);
-                    if lobby.map(room).line_walkable(pos.0, next) {
-                        commands.entity(entity).insert(Pos(next));
+                    if lobby.map(room).shove_walkable_at(pos.0, next, motion.height) {
+                        commands.entity(entity).try_insert(Pos(next));
                     }
                 }
             }
@@ -356,7 +357,7 @@ pub(super) struct Reacting<'w, 's> {
     pending: ResMut<'w, Pending>,
     zones: ResMut<'w, Zones>,
     targets: Targets<'w, 's>,
-    holders: Query<'w, 's, (Entity, &'static PlayerId, &'static Satchel, &'static mut ItemState, &'static mut Frenzy)>,
+    holders: Query<'w, 's, (Entity, &'static PlayerId, &'static Satchel, &'static mut ItemState)>,
     mobs: Query<'w, 's, (&'static Mob, Option<&'static Elite>, &'static ClassId, Option<&'static Might>)>,
     doomed: Query<'w, 's, &'static mut Doomed>,
     fighters: Query<'w, 's, (Entity, &'static PlayerId)>,
@@ -403,7 +404,7 @@ fn ability_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (E
     if !ability || !satchel.items().any(|(item, _)| item.trigger() == items::Trigger::OnCast) {
         return;
     }
-    let Ok((.., mut state, _)) = r.holders.get_mut(holder) else { return };
+    let Ok((.., mut state)) = r.holders.get_mut(holder) else { return };
     if !ready(&mut state.ability_at, now, items::ABILITY_ITEMS_AGAIN) {
         return;
     }
@@ -426,7 +427,7 @@ fn ability_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (E
             }
             Item::MirrorShard => {
                 let (lasts, damage, radius, recharge) = items::mirror_shard(level);
-                let Ok((.., mut state, _)) = r.holders.get_mut(holder) else { continue };
+                let Ok((.., mut state)) = r.holders.get_mut(holder) else { continue };
                 if !ready(&mut state.mirror_at, now, recharge) {
                     continue;
                 }
@@ -500,7 +501,7 @@ fn attacker_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (
     // The auto-attack hits landed, for the items that go off every so many.
     let counted = attack && satchel.items().any(|(item, _)| matches!(item, Item::RimeSigil | Item::ThunderCrown));
     let hits = match r.holders.get_mut(holder) {
-        Ok((.., mut state, _)) if counted => {
+        Ok((.., mut state)) if counted => {
             state.hits += 1;
             state.hits
         }
@@ -511,13 +512,6 @@ fn attacker_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (
             Item::EmberHeart if hit.killed => {
                 let (damage, radius) = items::ember_heart(level);
                 blast(&mut r.commands, &mut r.log, now, &mut r.targets, by(item), hit.at, radius, damage, Chill::default(), FxColor::Fire);
-            }
-            Item::BerserkerTotem if hit.killed => {
-                let (each, most, fade) = items::berserker_totem(level);
-                if let Ok((.., mut frenzy)) = r.holders.get_mut(holder) {
-                    let strength = (frenzy.at(now as f32) + each).min(most);
-                    *frenzy = Frenzy { from: now, until: now + fade, strength };
-                }
             }
             // An auto-attack's shot bounces on, and so does a bounce (one of the item's own hits,
             // which sets off nothing else).
@@ -532,7 +526,7 @@ fn attacker_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (
                 let Some(dir) = (at - hit.at).try_normalize() else { continue };
                 // On from as high as it struck, straight at the next one's middle: not on up or
                 // down as the first was aimed.
-                let from = arena_shared::sim::projectile_height(&shot.projectile, now as f32);
+                let from = arena_shared::sim::projectile_height(&shot.projectile, now as TickTime);
                 let climb = (feet + SHOT_HEIGHT - from) / at.distance(hit.at);
                 let projectile = Projectile { origin: hit.at, dir, spawn_tick: now, crit: false, extra: true, lift: from - SHOT_HEIGHT, climb, ..shot.projectile };
                 let spawned = spawn_projectile(&mut r.commands, projectile, hit.side, shot.might * keeps);
@@ -612,7 +606,7 @@ fn victim_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (En
         match item {
             Item::BrambleMantle if !hit.killed => {
                 let (damage, radius, recharge) = items::bramble_mantle(level);
-                let Ok((.., mut state, _)) = r.holders.get_mut(holder) else { continue };
+                let Ok((.., mut state)) = r.holders.get_mut(holder) else { continue };
                 if ready(&mut state.lash_at, now, recharge) {
                     blast(&mut r.commands, &mut r.log, now, &mut r.targets, by(item), hit.at, radius, damage, Chill::default(), FxColor::Thorn);
                 }

@@ -1,15 +1,16 @@
-//! The leaderboards: every run against the waves that came to an end (lost, or left under way),
-//! kept in a CSV file (no database yet), a line a run, appended as it ends and read back at start.
-//! Its columns: `date` (UTC, ISO 8601), `version` (the game's), `wave` (the furthest reached),
-//! `map`, `players`, `party` (`Name (hero)`, `; ` between them). A player who made a board names
-//! their entry after the run: the file is written out again with it.
+//! The leaderboards: every run against the waves that came to an end (lost, or left under way)
+//! after fighting far enough to rank (`rooms::LeaderboardFrom`), kept in a CSV file (no database
+//! yet), a line a run, appended as it ends and read back at start. Its columns: `date` (UTC, ISO
+//! 8601), `version` (the game's), `wave` (the furthest reached), `map`, `players`, `party`
+//! (`Name (hero)`, `; ` between them). A player who made a board names their entry after the run:
+//! the file is written out again with it.
 
 use std::io::Write as _;
 use std::path::PathBuf;
 
 use arena_shared::classes::ClassId;
 use arena_shared::map::MapId;
-use arena_shared::rooms::{HighScore, LEADERBOARD_ROWS, MAX_PARTY};
+use arena_shared::rooms::{kept_score_name, HighScore, LEADERBOARD_ROWS, MAX_PARTY};
 use bevy::prelude::*;
 
 const HEADER: &str = "date,version,wave,map,players,party";
@@ -19,15 +20,24 @@ const HEADER: &str = "date,version,wave,map,players,party";
 pub struct HighScores {
     path: Option<PathBuf>,
     all: Vec<HighScore>,
+    /// The file's lines that couldn't be read as runs (a hero or a map since gone from the game):
+    /// on no board, but written back as they were whenever the file is written out again.
+    unread: Vec<String>,
 }
 
 impl HighScores {
     /// The runs kept at `path` (none yet if there's no file).
     pub fn load(path: Option<PathBuf>) -> HighScores {
         let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let all: Vec<HighScore> = text.lines().skip(1).filter(|line| !line.trim().is_empty()).filter_map(parse).collect();
-        info!(path = ?path, runs = all.len(), "high scores loaded");
-        HighScores { path, all }
+        let (mut all, mut unread) = (Vec::new(), Vec::new());
+        for line in text.lines().skip(1).filter(|line| !line.trim().is_empty()) {
+            match parse(line) {
+                Some(score) => all.push(score),
+                None => unread.push(line.to_string()),
+            }
+        }
+        info!(path = ?path, runs = all.len(), unread = unread.len(), "high scores loaded");
+        HighScores { path, all, unread }
     }
 
     /// A run came to an end: kept, and written to the file. Its index, to name it by.
@@ -68,7 +78,7 @@ impl HighScores {
         let Some(entry) = self.all.get_mut(index).and_then(|s| s.party.get_mut(member)) else { return };
         entry.0 = name;
         let Some(path) = &self.path else { return };
-        let text: String = std::iter::once(HEADER.to_string()).chain(self.all.iter().map(line)).map(|l| l + "\n").collect();
+        let text: String = std::iter::once(HEADER.to_string()).chain(self.unread.iter().cloned()).chain(self.all.iter().map(line)).map(|l| l + "\n").collect();
         // Written beside it, then swapped in: never half a file.
         let fresh = path.with_extension("csv.new");
         if let Err(error) = std::fs::write(&fresh, text).and_then(|_| std::fs::rename(&fresh, path)) {
@@ -148,7 +158,8 @@ fn parse(line: &str) -> Option<HighScore> {
         .split("; ")
         .map(|member| {
             let (name, class) = member.rsplit_once(" (")?;
-            Some((name.to_string(), ClassId::by_key(class.strip_suffix(')')?)?))
+            // Named before names were filtered as they are now, it may need it.
+            Some((kept_score_name(name), ClassId::by_key(class.strip_suffix(')')?)?))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(HighScore { wave: wave.parse().ok()?, map, party, date: date.clone(), version: version.clone() })
@@ -169,6 +180,20 @@ mod tests {
         let score = HighScore { party: vec![("Ketil, \"the\" Bold".into(), class), ("Astrid".into(), class)], ..run(12, 2, "2026-10-15T20:41:12Z") };
         assert_eq!(parse(&line(&score)), Some(score));
         assert_eq!(parse(HEADER), None);
+    }
+
+    #[test]
+    fn a_line_that_cant_be_read_is_kept_in_the_file() {
+        let path = std::env::temp_dir().join(format!("arena-highscores-{}.csv", std::process::id()));
+        let gone = "2026-01-01T00:00:00Z,0.0.1,7,Wilds,1,Old (a_hero_since_removed)";
+        std::fs::write(&path, format!("{HEADER}\n{gone}\n{}\n", line(&run(3, 1, "2026-01-02")))).unwrap();
+        let mut scores = HighScores::load(Some(path.clone()));
+        assert_eq!(scores.boards().len(), 1, "only the one that reads is on a board");
+        scores.rename(0, 0, "Me".into());
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!(text.lines().any(|l| l == gone), "the other is still in the file: {text}");
+        assert!(text.contains("Me ("), "with the renamed one");
     }
 
     #[test]

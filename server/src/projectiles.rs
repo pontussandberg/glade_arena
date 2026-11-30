@@ -2,6 +2,7 @@
 
 use super::*;
 
+use arena_shared::config::BODY_HEIGHT;
 use arena_shared::items::Item;
 use arena_shared::map::ShotEnd;
 use arena_shared::sim;
@@ -61,7 +62,7 @@ pub(super) fn move_projectiles(
 ) {
     let tick = timeline.tick().0;
     for (entity, mut pos, projectile, room) in &mut projectiles {
-        pos.0 = sim::projectile_pos(projectile, tick as f32);
+        pos.0 = sim::projectile_pos(projectile, tick as TickTime);
         if sim::projectile_expired(lobby.map(room), pos.0, projectile, tick) {
             commands.entity(entity).try_insert(Ending);
         }
@@ -120,14 +121,18 @@ pub(super) fn resolve_projectile_hits(
         let impaler = holders.iter().find(|(id, _)| id.0 == projectile.owner).map_or(0, |(_, satchel)| satchel.level(Item::Impaler));
         let through_at_most = if projectile.ability.is_none() && impaler > 0 { arena_shared::items::impaler(impaler) } else { 0 };
         let mut through: Vec<PeerId> = pierced.as_ref().map_or_else(Vec::new, |p| p.0.clone());
-        let flew = (judged.as_ref().map_or(projectile.spawn_tick as f32 - 1.0, |j| j.0 as f32), now.0 as f32);
+        // One the map ended flew no further than where it met it, and strikes no one the thing it
+        // met stands between (a body close behind a thin wall is within a shot's width of its face).
+        let map = lobby.map(room);
+        let met_map = if ending { sim::projectile_met_map(map, projectile, now.0) } else { None };
+        let flew = (judged.as_ref().map_or(projectile.spawn_tick as TickTime - 1.0, |j| j.0 as TickTime), met_map.map_or(now.0 as TickTime, |(at, _)| at));
         match judged.as_mut() {
             Some(judged) => judged.0 = now.0,
             None => {
                 commands.entity(projectile_entity).try_insert(Judged(now.0));
             }
         }
-        let mut struck: Vec<(Entity, f32)> = targets
+        let mut struck: Vec<(Entity, TickTime)> = targets
             .iter()
             .filter_map(|(target, target_id, (target_room, target_team), target_pos, health, _, _, _, (sheltered, decoy, motion, target_class, elite))| {
                 if target_id.0 == projectile.owner
@@ -140,7 +145,11 @@ pub(super) fn resolve_projectile_hits(
                 {
                     return None;
                 }
-                sim::projectile_hits(projectile, flew, (target_pos.0, motion.height, target_class.def().hit_size(elite))).map(|met_at| (target, met_at))
+                let size = target_class.def().hit_size(elite);
+                let met_at = sim::projectile_hits(projectile, flew, (target_pos.0, motion.height, size))?;
+                // Only for one in reach: looking along the map costs far more than that test.
+                let middle = (target_pos.0, motion.height + BODY_HEIGHT * size / 2.0);
+                (!met_map.is_some_and(|(_, end)| sim::map_stands_before(map, &end, middle))).then_some((target, met_at))
             })
             .collect();
         struck.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -174,7 +183,7 @@ pub(super) fn resolve_projectile_hits(
             damage(&mut commands, &mut log, now.0, at, hit, blow, (projectile.owner, projectile.class, with), ((*room, *team), source, Some(shot)));
             if let Some(burst) = def.attack.burst.filter(|_| source == Source::Attack) {
                 // On the one struck: where its feet are.
-                let end = ShotEnd { at: target_pos.0, height: lobby.map(room).surface_under(target_pos.0, motion.height + 1e-3), wall: None };
+                let end = ShotEnd { at: target_pos.0, height: map.surface_under(target_pos.0, motion.height + 1e-3), wall: None };
                 bursts.push((burst, end, Some(target_id.0), *projectile, mighty(amount, burst.share), (*room, *team)));
             }
             if !goes_on {
@@ -195,7 +204,7 @@ pub(super) fn resolve_projectile_hits(
             despawn_spent(&mut commands, projectile_entity, projectile, now.0);
             if let Some(burst) = projectile.class.def().attack.burst.filter(|_| projectile.ability.is_none() && bounces.is_none()) {
                 let amount = mighty(mighty(sim::projectile_damage(projectile, now.0), might_of(might)), burst.share);
-                let end = sim::projectile_end(lobby.map(room), projectile, now.0);
+                let end = met_map.map_or_else(|| sim::projectile_end(map, projectile, now.0), |(_, end)| end);
                 bursts.push((burst, end, None, *projectile, amount, (*room, *team)));
             }
         }

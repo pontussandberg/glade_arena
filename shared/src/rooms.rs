@@ -110,12 +110,59 @@ impl HighScore {
     }
 }
 
-/// A name for a leaderboard entry as typed, made fit to show: trimmed, printable only, at most
-/// `SCORE_NAME_MAX` characters. `None` if nothing is left.
+/// A name for a leaderboard entry as typed, made fit to show and to keep: trimmed, printable
+/// only, at most `SCORE_NAME_MAX` characters. Nothing unseen that turns the text round or hides
+/// in it (`unseen`), and no start a spreadsheet would read as a formula (the file is a CSV).
+/// `None` if nothing is left.
 pub fn clean_score_name(name: &str) -> Option<String> {
-    let clean: String = name.chars().filter(|c| !c.is_control() && *c != ';').take(SCORE_NAME_MAX).collect();
-    let clean = clean.trim();
+    let clean: String = score_name_chars(name).take(SCORE_NAME_MAX).collect();
+    let clean = clean.trim_end();
     (!clean.is_empty()).then(|| clean.to_string())
+}
+
+/// A name already on the leaderboards, kept from before `clean_score_name` filtered all it does
+/// now, made as fit to show and to keep, but not cut short (a guest's own name can be longer). As
+/// it was if nothing would be left.
+pub fn kept_score_name(name: &str) -> String {
+    let clean: String = score_name_chars(name).collect();
+    match clean.trim_end() {
+        "" => name.to_string(),
+        clean => clean.to_string(),
+    }
+}
+
+/// What of a leaderboard name may be shown and kept: printable, nothing `unseen`, and no `;` (it
+/// parts the party in the file). A formula's start is dropped with the spaces among it ("- =x").
+fn score_name_chars(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.chars()
+        .filter(|c| !c.is_control() && !unseen(*c) && *c != ';')
+        .skip_while(|c| c.is_whitespace() || matches!(c, '=' | '+' | '-' | '@'))
+}
+
+/// Characters that take no room but change how the text round them reads: marks that set its
+/// direction or override it, joiners and zero-width spaces, line and paragraph separators, soft
+/// hyphens and other invisible format marks, variation selectors, blank fillers that only look
+/// like a space, the byte-order mark, tags.
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
 }
 
 /// What a leaderboard for `size` fighters is called.
@@ -400,12 +447,20 @@ pub fn clean_password(password: &str) -> Option<String> {
     (!clean.is_empty()).then(|| clean.to_string())
 }
 
-/// A room name as typed, made fit to show: trimmed, printable only, at most `ROOM_NAME_MAX`
-/// characters. `None` if nothing is left.
+/// A room name as typed, made fit to show: trimmed, printable only, nothing unseen that turns
+/// the text round or hides in it (`unseen`: everyone reads it in the list), at most
+/// `ROOM_NAME_MAX` characters. `None` if nothing is left.
 pub fn clean_room_name(name: &str) -> Option<String> {
-    let clean: String = name.chars().filter(|c| !c.is_control()).take(ROOM_NAME_MAX).collect();
+    // Leading spaces dropped before the cap, so they don't use up the name's room.
+    let clean: String = name.chars().filter(|c| room_name_char(*c)).skip_while(|c| c.is_whitespace()).take(ROOM_NAME_MAX).collect();
     let clean = clean.trim();
     (!clean.is_empty()).then(|| clean.to_string())
+}
+
+/// Whether `c` may be in a room name (`clean_room_name`): printable, and nothing `unseen`. The
+/// name's box takes only these as they're typed, so it shows what the list will.
+pub fn room_name_char(c: char) -> bool {
+    !c.is_control() && !unseen(c)
 }
 
 /// What guest names are made of (plain ASCII, as the UI's font has it).
@@ -471,8 +526,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn score_names_keep_nothing_unseen_and_dont_start_a_formula() {
+        assert_eq!(clean_score_name("  Ketil  "), Some("Ketil".into()));
+        assert_eq!(clean_score_name("=SUM(A1)"), Some("SUM(A1)".into()));
+        assert_eq!(clean_score_name(" +-@ Astrid"), Some("Astrid".into()));
+        assert_eq!(clean_score_name("- =SUM(A1)"), Some("SUM(A1)".into()), "spaces among the start");
+        assert_eq!(clean_score_name("A\u{061C}\u{2028}dmin"), Some("Admin".into()));
+        assert_eq!(clean_score_name("A\u{202E}dmin"), Some("Admin".into()), "a mark that turns the text round");
+        assert_eq!(clean_score_name("\u{200B}=\u{FEFF}"), None);
+        assert_eq!(clean_score_name("Half-dan"), Some("Half-dan".into()), "only at the start");
+        // One kept from before: the same, uncut.
+        assert_eq!(kept_score_name("=Thorstein\u{202E} Ragnarsdottir"), "Thorstein Ragnarsdottir");
+        assert_eq!(kept_score_name("=="), "==");
+    }
+
+    #[test]
     fn room_names_are_trimmed_and_capped() {
         assert_eq!(clean_room_name("  hi \n"), Some("hi".into()));
+        assert_eq!(clean_room_name("Bra\u{202E}wl\u{200B}"), Some("Brawl".into()), "marks no one sees");
+        assert_eq!(clean_room_name("\u{200B}\u{FEFF}"), None);
+        assert_eq!(clean_room_name("Bra\u{3164}w\u{FE0F}l"), Some("Brawl".into()), "fillers and selectors");
+        assert_eq!(clean_room_name(&format!("{}Brawl", " ".repeat(30))), Some("Brawl".into()), "leading spaces don't use the cap");
         assert_eq!(clean_room_name(" \t "), None);
         assert_eq!(clean_room_name(&"x".repeat(40)).unwrap().len(), ROOM_NAME_MAX);
     }

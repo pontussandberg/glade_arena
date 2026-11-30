@@ -44,7 +44,8 @@ impl Settings {
         let usual = Settings::default();
         let read = |key: &str, setting: Setting, fallback: f32| {
             let (lo, hi) = setting.range();
-            load_setting(key).and_then(|v| v.parse::<f32>().ok()).map_or(fallback, |v| v.clamp(lo, hi))
+            // A number that isn't one ("NaN" parses, and clamps to itself) is no setting.
+            load_setting(key).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map_or(fallback, |v| v.clamp(lo, hi))
         };
         Settings { sensitivity: read(SENSITIVITY_KEY, Setting::Sensitivity, usual.sensitivity), volume: read(VOLUME_KEY, Setting::Volume, usual.volume) }
     }

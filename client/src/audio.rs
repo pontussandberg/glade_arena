@@ -12,6 +12,7 @@
 //! queue is dropped (and a resume asked for) until it's running: nothing can sound before the
 //! first click anyway. Only the web client sounds; native builds drain the queue silently.
 
+use arena_shared::protocol::{TickTime, ticks_since, ticks_until};
 use bevy::prelude::*;
 
 pub struct AudioPlugin;
@@ -296,7 +297,7 @@ fn attack_voice(class: arena_shared::protocol::ClassId) -> AttackVoice {
 /// from partway in if the news of it came late.
 fn release_sound(queue: &mut SoundQueue, clock: Option<&crate::feedback::AttackClock>, class: arena_shared::protocol::ClassId, at: Vec2, tick: u32, owner: lightyear::prelude::PeerId, is_me: bool) {
     let voice = attack_voice(class);
-    let due = clock.map_or(0.0, |clock| (tick as f32 - clock.now(is_me)) / arena_shared::config::TICK_HZ as f32);
+    let due = clock.map_or(0.0, |clock| ticks_until(clock.now(is_me), tick) / arena_shared::config::TICK_HZ as f32);
     queue.add(voice.release, 0.42).from(at, Reach::Combat).pitched(voice.pitch).due(due).by(owner);
 }
 
@@ -334,10 +335,10 @@ const FRESH_TICKS: f32 = 10.0;
 /// Whether a swing seen on `attacker` at `tick` is new: not one sounded already (replication
 /// marks the component changed every update), and, the first time the fighter is seen, only
 /// if it's fresh.
-fn unheard(heard: &mut bevy::platform::collections::HashMap<Entity, u32>, attacker: Entity, tick: u32, now: Option<f32>) -> bool {
+fn unheard(heard: &mut bevy::platform::collections::HashMap<Entity, u32>, attacker: Entity, tick: u32, now: Option<TickTime>) -> bool {
     match heard.insert(attacker, tick) {
         Some(seen) => seen != tick,
-        None => now.is_some_and(|now| now - tick as f32 <= FRESH_TICKS),
+        None => now.is_some_and(|now| ticks_since(now, tick) <= FRESH_TICKS),
     }
 }
 
@@ -369,7 +370,7 @@ fn windup_sounds(
             && attack.swing.is_none_or(|swing| swing.started_at != started)
         {
             winding.remove(&attacker);
-            if clock.as_ref().is_some_and(|clock| clock.now(is_me) < release as f32) {
+            if clock.as_ref().is_some_and(|clock| clock.now(is_me) < release as TickTime) {
                 queue.hush(id.0);
             } else {
                 lapsed.insert(attacker, (now + RELEASE_GRACE, id.0));
@@ -388,7 +389,7 @@ fn windup_sounds(
                 // news of it came.
                 let windup_ticks = swing.windup_ticks(&class.def().attack);
                 let windup = windup_ticks as f32 / arena_shared::config::TICK_HZ as f32;
-                let left = clock.as_ref().map_or(windup, |clock| (((swing.started_at + windup_ticks) as f32 - clock.now(is_me)) / arena_shared::config::TICK_HZ as f32).clamp(0.0, windup));
+                let left = clock.as_ref().map_or(windup, |clock| (ticks_until(clock.now(is_me), swing.started_at + windup_ticks) / arena_shared::config::TICK_HZ as f32).clamp(0.0, windup));
                 queue.add(late, 0.42).from(pos.0, Reach::Combat).after((left - lead).max(0.0)).pitched(voice.pitch).by(id.0);
             }
         }
@@ -411,11 +412,11 @@ fn windup_sounds(
 
 /// Every dash nearby sounds as the figure dashing does: plate on the move, cloth, a gale.
 fn dash_sounds(
-    dashes: Query<(Entity, &arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, &arena_shared::protocol::Dashing), Changed<arena_shared::protocol::Dashing>>,
+    dashes: Query<(Entity, &arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, &arena_shared::protocol::Dashing, Option<&arena_shared::protocol::PlayerId>), Changed<arena_shared::protocol::Dashing>>,
     mut queue: ResMut<SoundQueue>,
     mut heard: Local<bevy::platform::collections::HashMap<Entity, u32>>,
 ) {
-    for (dasher, pos, class, dashing) in &dashes {
+    for (dasher, pos, class, dashing, id) in &dashes {
         let Some(dash) = dashing.0 else { continue };
         // Changed fires every tick of the dash: only its first sounds.
         if heard.insert(dasher, dash.started_at) == Some(dash.started_at) {
@@ -425,7 +426,7 @@ fn dash_sounds(
             "revenant" => DashVoice::Spectral,
             _ => DashVoice::Air,
         };
-        queue.add(Sfx::Dash(voice), 0.6).from(pos.0, Reach::Combat);
+        queue.add(Sfx::Dash(voice), 0.6).from(pos.0, Reach::Combat).by(id.map(|id| id.0));
     }
 }
 
@@ -434,11 +435,15 @@ fn dash_sounds(
 /// lower; a monster's shuffle is softer still.
 fn footstep_sounds(
     map: Res<crate::rooms::CurrentMap>,
-    steps: Query<(&arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, Has<crate::Me>), Changed<crate::rig::Footfalls>>,
+    steps: Query<(&arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, Has<crate::Me>, Ref<crate::rig::Footfalls>, Option<&arena_shared::protocol::PlayerId>), Changed<crate::rig::Footfalls>>,
     mut queue: ResMut<SoundQueue>,
 ) {
     use arena_shared::map::{Map, Tile};
-    for (pos, class, is_me) in &steps {
+    for (pos, class, is_me, footfalls, id) in &steps {
+        // A figure just given its count has taken no step.
+        if footfalls.is_added() {
+            continue;
+        }
         let surface = match map.map().get(Map::tile_of(pos.0)) {
             Tile::Bridge | Tile::Planks => Surface::Wood,
             Tile::Path | Tile::Wall | Tile::Rock => Surface::Stone,
@@ -446,7 +451,8 @@ fn footstep_sounds(
         };
         let def = class.def();
         let gain = if is_me { 0.3 } else { 0.26 * if def.mob.is_some() { 0.6 } else { 1.0 } };
-        queue.add(Sfx::Step(surface), gain).from(pos.0, Reach::Small).pitched((1.0 / def.size()).clamp(0.75, 1.25));
+        // Whose, so our own steps are ours (`Sound::by`): they start however full the mix is.
+        queue.add(Sfx::Step(surface), gain).from(pos.0, Reach::Small).pitched((1.0 / def.size()).clamp(0.75, 1.25)).by(id.map(|id| id.0));
     }
 }
 
@@ -496,7 +502,7 @@ mod web {
     use super::*;
 
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::rc::Rc;
 
     use wasm_bindgen::{JsCast, JsValue};
@@ -559,6 +565,9 @@ mod web {
         ambience_on: bool,
         /// Windup sounds lingering until their attack goes off, by whose (`Sound::voice`).
         lingering: HashMap<lightyear::prelude::PeerId, Lingering>,
+        /// When each sound started (or starts, for one due later), kept for `VOICE_SECONDS`
+        /// after (`MOST_VOICES`).
+        started: VecDeque<f64>,
     }
 
     /// A windup's sound still playing, waiting on its release: its source and its level.
@@ -580,6 +589,12 @@ mod web {
     /// how far apart they start, so a cleared swarm crackles instead of phasing into one blast.
     const VOICES: usize = 3;
     const STAGGER: f64 = 0.014;
+    /// The most sounds started within `VOICE_SECONDS` (about as long as one is heard, so about
+    /// how many sound at once): past it only the loudest of what's asked for start, the quietest
+    /// dropped. Per frame alone, a swarm's sounds came to as many as the frames a second allowed,
+    /// each a handful of nodes made on the thread that draws.
+    const MOST_VOICES: usize = 32;
+    const VOICE_SECONDS: f64 = 0.5;
     /// How far to the side a sound off to one side is put (1: all the way): never in one ear
     /// only.
     const PAN_WIDTH: f32 = 0.8;
@@ -600,9 +615,9 @@ mod web {
 
     /// Opens the audio (suspended until the page's first click, as browsers want) and starts
     /// fetching the recordings, so they're decoded by the time anything sounds.
-    pub(super) fn warm_up(mut audio: NonSendMut<AudioLazy>) {
+    pub(super) fn warm_up(mut audio: NonSendMut<AudioLazy>, settings: Res<crate::settings::Settings>) {
         if audio.0.is_none() {
-            audio.0 = AudioOut::new();
+            audio.0 = AudioOut::new(settings.volume);
         }
     }
 
@@ -640,14 +655,21 @@ mod web {
         mut audio: NonSendMut<AudioLazy>,
         me: Query<(&arena_shared::protocol::Pos, &arena_shared::protocol::PlayerId), With<crate::Me>>,
         camera: Res<crate::camera::CameraMode>,
+        settings: Res<crate::settings::Settings>,
+        screen: Res<State<crate::rooms::Screen>>,
     ) {
         if queue.sounds.is_empty() && queue.hushes.is_empty() {
             return;
         }
-        let sounds = std::mem::take(&mut queue.sounds);
+        let mut sounds = std::mem::take(&mut queue.sounds);
+        // Out of the arena (in the room's lobby, our fighter perhaps left standing in the match)
+        // only the run's own news is heard: nothing of the fight, nor of our fighter in it.
+        if *screen.get() != crate::rooms::Screen::InGame {
+            sounds.retain(|sound| matches!(sound.kind, Sfx::Horn | Sfx::BossHorn | Sfx::Dirge));
+        }
         let hushes = std::mem::take(&mut queue.hushes);
         if audio.0.is_none() {
-            audio.0 = AudioOut::new();
+            audio.0 = AudioOut::new(settings.volume);
         }
         let Some(out) = audio.0.as_mut() else { return };
         if out.ctx.state() != AudioContextState::Running {
@@ -663,6 +685,7 @@ mod web {
         // Each placed round us: as loud as it is from here, off to its side. One that happens
         // somewhere is heard only with us somewhere to hear it from.
         let (ear, mine) = me.single().ok().map_or((None, None), |(pos, id)| (Some(pos.0), Some(id.0)));
+        let by_us = |sound: &Sound| sound.by.is_some() && sound.by == mine;
         // The camera's right along the ground, unshaken.
         let right = camera.ground_axes().1;
         let mut placed: Vec<(&Sound, f32, Place)> = sounds
@@ -672,7 +695,7 @@ mod web {
                     None => (sound.gain, Place::HERE),
                     Some((at, reach)) => {
                         let ear = ear?;
-                        let reach = if sound.by.is_some() && sound.by == mine { Reach::Own } else { reach };
+                        let reach = if by_us(sound) { Reach::Own } else { reach };
                         (sound.gain * heard(at.distance(ear), reach), Place::of(at - ear, right))
                     }
                 };
@@ -683,6 +706,7 @@ mod web {
         placed.sort_by(|a, b| a.0.kind.cmp(&b.0.kind).then(b.1.total_cmp(&a.1)));
         let mut k = 0;
         let mut kind = None;
+        let mut chosen: Vec<(&Sound, f32, f64, Place)> = Vec::new();
         for &(sound, gain, place) in &placed {
             k = if Some(sound.kind) == kind { k + 1 } else { 0 };
             kind = Some(sound.kind);
@@ -691,7 +715,30 @@ mod web {
             }
             let crowd = placed.iter().filter(|s| s.0.kind == sound.kind).count();
             let gain = gain * (1.0 + (crowd.saturating_sub(VOICES) as f32) * 0.1).min(1.6);
-            out.play(sound, gain.min(1.0), sound.delay as f64 + k as f64 * STAGGER, place);
+            chosen.push((sound, gain.min(1.0), sound.delay as f64 + k as f64 * STAGGER, place));
+        }
+        // No more at once than `MOST_VOICES`: the loudest of these, as many as there's room for.
+        // Ours always start (our own doing, and what's ours alone: a horn, our heart, a blow we
+        // take), however full it is: the fight's din mustn't silence them.
+        let ours = |sound: &Sound| sound.at.is_none() || by_us(sound);
+        // Each counted from when it starts, so one due later counts while it's heard.
+        let now = out.ctx.current_time();
+        out.started.retain(|&at| now - at <= VOICE_SECONDS);
+        chosen.sort_by(|a, b| ours(b.0).cmp(&ours(a.0)).then(b.1.total_cmp(&a.1)));
+        let room = MOST_VOICES.saturating_sub(out.started.len());
+        let keep = room.max(chosen.iter().filter(|c| ours(c.0)).count()).min(chosen.len());
+        // A cast that doesn't start still ends its windup's crackle, or it'd sound on unended
+        // (before what starts, so a windup begun this frame isn't the one hushed).
+        for (sound, ..) in chosen.drain(keep..) {
+            if sound.kind == Sfx::FrostCast
+                && let Some(by) = sound.by
+            {
+                out.hush(by);
+            }
+        }
+        for (sound, gain, delay, place) in chosen {
+            out.started.push_back(now + delay);
+            out.play(sound, gain, delay, place);
         }
     }
 
@@ -747,7 +794,9 @@ mod web {
     }
 
     impl AudioOut {
-        fn new() -> Option<AudioOut> {
+        /// The output, its master gain at `volume` (the setting, as `apply_volume` keeps it from
+        /// then on: an output made after the setting last changed isn't told of it otherwise).
+        fn new(volume: f32) -> Option<AudioOut> {
             let ctx = AudioContext::new().ok()?;
             let squeeze = ctx.create_dynamics_compressor().ok()?;
             let (threshold, knee, ratio, attack, release) = SQUEEZE;
@@ -757,7 +806,7 @@ mod web {
             squeeze.attack().set_value(attack);
             squeeze.release().set_value(release);
             let master = ctx.create_gain().ok()?;
-            master.gain().set_value(MASTER);
+            master.gain().set_value(MASTER * volume);
             squeeze.connect_with_audio_node(&master).ok()?;
             master.connect_with_audio_node(&ctx.destination()).ok()?;
             // A second of white noise every noisy sound reads from, each from its own spot.
@@ -773,7 +822,7 @@ mod web {
             let recordings: Samples = Rc::default();
             load_samples(&ctx, &recordings);
             let bus = squeeze.clone().into();
-            Some(AudioOut { ctx, master, squeeze, bus, noise, samples: recordings, seed: 1, ambience_on: false, lingering: HashMap::new() })
+            Some(AudioOut { ctx, master, squeeze, bus, noise, samples: recordings, seed: 1, ambience_on: false, lingering: HashMap::new(), started: default() })
         }
 
         /// A sound's own way into the mix, from where it is (`Place`): panned to its side, and

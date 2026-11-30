@@ -10,7 +10,7 @@ use arena_shared::rooms::{MAX_PER_TEAM, Member, Mode, NO_TEAM, Phase, RoomView, 
 use crate::arena::palette::ui::ACCENT;
 use crate::arena::palette;
 use crate::render::{button, clicked, shown, ui_text};
-use crate::rooms::{CurrentRoom, Me, Notice, Screen, request};
+use crate::rooms::{CurrentRoom, Me, Notice, Screen, TurnedAway, request};
 
 /// The room column: a pane titled with the room's name, folding open and shut. Open: a line on
 /// what it is, a line on where it stands, and for the leader its switches; who's in it; the way
@@ -101,8 +101,9 @@ pub(super) fn show_room(
 /// Where the room stands, in one line: the match on (the wave fought); before it, the last result,
 /// then who's ready.
 fn status(view: &RoomView, my_id: u32, leading: bool) -> (String, Color) {
-    // The result before the match on: `started` stays set once the match or run ends (the room
-    // ends as its members leave), so a won match or a fallen run shows as what it is.
+    // The result before the match on: `started` stays set once a match is won or a run without a
+    // lobby falls (the room ends as its members leave), so either shows as what it is. A lobby's
+    // fallen run is cleared away after a while, back to readying up.
     if let Some(winner) = view.winner_name(my_id) {
         let won = if winner == "You" { "You won the last match".to_string() } else { format!("{winner} won the last match") };
         return (won, palette::TORCH_FLAME);
@@ -286,13 +287,17 @@ pub(super) fn room_buttons(buttons: Query<(Ref<Interaction>, &RoomButton)>, mut 
 pub(super) fn show_status(
     client: Query<(Has<Connected>, Has<Disconnected>), With<Client>>,
     notice: Res<Notice>,
+    turned_away: Res<TurnedAway>,
     mut status: Single<&mut Text, With<Status>>,
 ) {
     let Ok((connected, disconnected)) = client.single() else { return };
-    let text = match (connected, disconnected) {
-        (true, _) => notice.0.clone().unwrap_or_default(),
-        (false, true) => "Can't reach the server. Reload to try again".to_string(),
-        (false, false) => "Connecting...".to_string(),
+    let text = match (connected, disconnected, &turned_away.0) {
+        // Turned away by the server (as we came back to it): its reason, and no trying again.
+        (_, _, Some(why)) => why.clone(),
+        (true, _, None) => notice.0.clone().unwrap_or_default(),
+        // We'd reached it to be in a room, so it's tried again by itself for a while (`connect_again`).
+        (false, true, None) => "Cut off from the server: trying again. Reload if it doesn't come back".to_string(),
+        (false, false, None) => "Connecting...".to_string(),
     };
     if status.0 != text {
         status.0 = text;

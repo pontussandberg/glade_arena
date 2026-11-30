@@ -12,8 +12,12 @@ pub(super) fn identity(app: &mut App, certificate: Certificate) -> Identity {
     match certificate {
         Certificate::SelfSigned { digest_out } => self_signed(digest_out),
         Certificate::Pem { cert, key } => {
+            wait_for_pem(&cert, &key);
+            // Noted before loading: a certificate swapped in meanwhile then reads as a renewal,
+            // rather than passing for the one the server runs on.
+            let contents = read_pem(&cert, &key);
             let identity = load_pem(&cert, &key);
-            app.insert_resource(CertificateFile { loaded: modified(&cert), path: cert });
+            app.insert_resource(CertificateFile { cert, key, contents });
             app.add_systems(Update, restart_on_renewal);
             identity
         }
@@ -22,12 +26,17 @@ pub(super) fn identity(app: &mut App, certificate: Certificate) -> Identity {
 
 /// How often to check whether the certificate was renewed.
 const CERT_CHECK_EVERY: Duration = Duration::from_secs(600);
+/// With a renewed certificate waiting: how often to look whether every room is empty, and how
+/// long to wait for that at most.
+const EMPTY_CHECK_EVERY: Duration = Duration::from_secs(10);
+const RESTART_WITHIN: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// The certificate file the server runs on, and when it was last modified as loaded.
+/// The certificate the server runs on: its file and its key's, and what they held as loaded.
 #[derive(Resource)]
 struct CertificateFile {
-    path: PathBuf,
-    loaded: Option<std::time::SystemTime>,
+    cert: PathBuf,
+    key: PathBuf,
+    contents: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 fn self_signed(digest_out: Option<PathBuf>) -> Identity {
@@ -47,13 +56,22 @@ fn self_signed(digest_out: Option<PathBuf>) -> Identity {
     identity
 }
 
-fn load_pem(cert: &std::path::Path, key: &std::path::Path) -> Identity {
+/// Blocks until the certificate and its key are both there.
+fn wait_for_pem(cert: &std::path::Path, key: &std::path::Path) {
     if !(cert.exists() && key.exists()) {
         info!(target: "arena_server", cert = %cert.display(), "waiting for the TLS certificate");
         while !(cert.exists() && key.exists()) {
             std::thread::sleep(Duration::from_secs(2));
         }
     }
+}
+
+/// What the certificate and key files hold, if both can be read.
+fn read_pem(cert: &std::path::Path, key: &std::path::Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    Some((std::fs::read(cert).ok()?, std::fs::read(key).ok()?))
+}
+
+fn load_pem(cert: &std::path::Path, key: &std::path::Path) -> Identity {
     // wtransport reads the files with tokio, which needs its runtime around.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("failed to start tokio");
     let identity = runtime
@@ -63,23 +81,38 @@ fn load_pem(cert: &std::path::Path, key: &std::path::Path) -> Identity {
     identity
 }
 
-fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
-/// Exits when the certificate file changes, to be restarted with it (see `Certificate::Pem`).
+/// Once the certificate file holds a new certificate (or its key file a new key), exits to be
+/// restarted with it (see `Certificate::Pem`): when no one is in a room, so no game is cut off,
+/// or after `RESTART_WITHIN` at the latest (a renewal comes weeks before the old one runs out,
+/// so there's that long to wait for a quiet moment). By what the files hold, not when they were
+/// written: the same ones copied over again are no renewal. Neither is a file that can't be read
+/// just now.
 fn restart_on_renewal(
     time: Res<Time<Real>>,
     mut next: Local<Duration>,
+    mut renewed: Local<Option<Duration>>,
     file: Res<CertificateFile>,
+    lobby: Res<crate::rooms::Lobby>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if time.elapsed() < *next {
+    let now = time.elapsed();
+    if now < *next {
         return;
     }
-    *next = time.elapsed() + CERT_CHECK_EVERY;
-    if modified(&file.path) != file.loaded {
-        info!(target: "arena_server", cert = %file.path.display(), "the TLS certificate was renewed; exiting to restart with it");
+    let Some(since) = *renewed else {
+        *next = now + CERT_CHECK_EVERY;
+        let Some(contents) = read_pem(&file.cert, &file.key) else { return };
+        if file.contents.as_ref() != Some(&contents) {
+            info!(target: "arena_server", cert = %file.cert.display(), "the TLS certificate was renewed; restarting with it once no one is in a room");
+            *renewed = Some(now);
+            *next = now;
+        }
+        return;
+    };
+    *next = now + EMPTY_CHECK_EVERY;
+    let empty = lobby.no_one_in_a_room();
+    if empty || now.saturating_sub(since) > RESTART_WITHIN {
+        info!(target: "arena_server", empty, "exiting to restart with the renewed TLS certificate");
         exit.write(AppExit::Success);
     }
 }

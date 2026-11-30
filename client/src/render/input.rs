@@ -48,11 +48,11 @@ pub(super) fn read_local_input(
     let my_class = me.map(|(_, class, ..)| class.def());
     let ready = |slot: AbilitySlot| {
         me.is_some_and(|(_, class, cooldowns, _)| {
-            class.def().ability(slot).is_some_and(|ability| cooldowns.usable_at(slot, ability) as f32 <= clock.now(true))
+            class.def().ability(slot).is_some_and(|ability| cooldowns.usable_at(slot, ability) as TickTime <= clock.now(true))
         })
     };
     // Whether our next attack may start now: none in progress, or the last one's timer run out.
-    let attack_ready = me.is_some_and(|(_, class, _, attack)| attack.swing.is_none_or(|swing| swing.ready_at(&class.def().attack) as f32 <= clock.now(true)));
+    let attack_ready = me.is_some_and(|(_, class, _, attack)| attack.swing.is_none_or(|swing| swing.ready_at(&class.def().attack) as TickTime <= clock.now(true)));
     let me = me.map(|(p, ..)| p.0);
     // Whether the cursor is on a HUD control, or on an ability's icon (and which). Tested on the
     // nodes themselves, so nothing drawn over them can get in the way.
@@ -142,6 +142,15 @@ pub(super) fn read_local_input(
     // (`send_commands` clears them), so a short click isn't missed.
     let jump = keys.pressed(KeyCode::Space) || keys.just_pressed(KeyCode::Space);
     desired.0 = PlayerInput { move_to, walk, aim, climb, aside, fire, draw, jump, casts: casts.casts, ..default() };
+}
+
+/// The window losing focus lets every mouse button go. Let go over another window, a button's
+/// release never reaches us (keys are let go on losing focus already; buttons aren't), and it
+/// would stay held: attacking on, a shot kept drawn, till the next click in the game.
+pub(super) fn let_go_on_blur(mut focus: MessageReader<bevy::window::WindowFocused>, mut mouse: ResMut<ButtonInput<MouseButton>>) {
+    if focus.read().any(|window| !window.focused) {
+        mouse.release_all();
+    }
 }
 
 /// What a cast of `kind` is aimed with, aiming `aim`: a dash's aim reaches its whole distance

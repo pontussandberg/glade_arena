@@ -1,15 +1,15 @@
 //! Zombies, roaming lobby matches until they're won: every so often one rises at the spawn point
 //! farthest from everyone, shambles toward the nearest fighter and claws at it once it's in
 //! reach. They're fighters like any other (hit, slowed, frozen and killed like anyone) on their
-//! own side (`rooms::ZOMBIES`), only driven by the server instead of a client: it sets their
-//! intent (`PlayerInput`) as a player's commands would. A dead one is gone for good. Killing one
-//! scores nothing toward the match, but sends its killer into a frenzy (`Frenzy`).
+//! own side (`rooms::ZOMBIES`), only driven by the server instead of a client: the monsters'
+//! brain (`brain::think`) sets their intent (`PlayerInput`) as a player's commands would. A dead
+//! one is gone for good. Killing one scores nothing toward the match, but sends its killer into a
+//! frenzy (`Frenzy`).
 
 use std::collections::HashMap;
 
 use super::*;
 
-use arena_shared::classes::AttackKind;
 use arena_shared::rooms::{RoomKey, ZOMBIES};
 
 use crate::rooms::{InRoom, Lobby};
@@ -25,9 +25,12 @@ pub(crate) struct Sluggish(pub(crate) f32);
 /// How fast practice's slow zombies walk, of a zombie's speed.
 pub(crate) const PRACTICE_ZOMBIE_SPEED: f32 = 0.5;
 
-/// A zombie standing `at` in `room`, coming for whoever's nearest.
-pub(crate) fn spawn_zombie(commands: &mut Commands, id: PeerId, room: InRoom, at: Vec2) -> Entity {
-    commands.spawn((Name::from("Zombie"), Zombie, fighter(id, zombie_class(), room, Team(ZOMBIES), at), PlayerInput::default())).id()
+/// A zombie standing `at` in `room` at `now`, coming for whoever's nearest. It thinks as the
+/// waves' monsters do (`brain::think`), with a monster's mind worth no bounty: by its route,
+/// through water that's waded, up to one on a roof, and moved if it has no way to it for long.
+pub(crate) fn spawn_zombie(commands: &mut Commands, id: PeerId, room: InRoom, at: Vec2, now: u32) -> Entity {
+    let class = zombie_class();
+    commands.spawn((Name::from("Zombie"), Zombie, Mob::new(class, now, 0, None), fighter(id, class, room, Team(ZOMBIES), at), PlayerInput::default())).id()
 }
 
 /// How long into a match the first zombie rises, and how often another may after that.
@@ -74,63 +77,33 @@ pub(super) fn raise_zombies(
             continue;
         }
         let id = lobby.next_local();
-        let zombie = spawn_zombie(&mut commands, id, room, Vec2::ZERO);
-        commands.entity(zombie).insert(NeedsSpawnPoint);
+        let zombie = spawn_zombie(&mut commands, id, room, Vec2::ZERO, now);
+        commands.entity(zombie).try_insert(NeedsSpawnPoint);
         debug!(room = room.key.0, roaming = roaming + 1, "a zombie rises");
     }
 }
 
-/// Each zombie goes for the nearest fighter in its room that's in play: walks toward it, or once
-/// it's well within its claws' reach, swipes at it (the swipe's windup roots it, as anyone's
-/// does, so stepping away from it dodges). With no one to go for, it stands.
-pub(super) fn chase(
-    // The waves' monsters think for themselves (`brain.rs`).
-    mut zombies: Query<(&Pos, &ClassId, &InRoom, &mut PlayerInput), (With<Zombie>, Without<Mob>, InPlay)>,
-    // Fighters, not practice's target dummies.
-    prey: Query<(&Pos, &InRoom), (With<PlayerId>, Without<Zombie>, Without<Untouchable>, Without<crate::dummies::Dummy>, InPlay)>,
-) {
-    for (pos, class, room, mut input) in &mut zombies {
-        let nearest = prey
-            .iter()
-            .filter(|(_, r)| *r == room)
-            .map(|(p, _)| p.0)
-            .min_by(|a, b| a.distance_squared(pos.0).total_cmp(&b.distance_squared(pos.0)));
-        let Some(target) = nearest else {
-            input.move_to = None;
-            continue;
-        };
-        // Well within, so a target standing still is hit, and one stepping back may be too.
-        let reach = class.def().attack.hit_span(false).map_or(0.0, |(_, far)| far) * 0.8;
-        if pos.distance(target) <= reach {
-            input.move_to = None;
-            input.aim = target - pos.0;
-            input.fire = true;
-        } else {
-            input.move_to = Some(target);
-        }
-    }
-}
-
 /// A zombie killed (its last hit by a player) counts toward its killer's zombie kills, and
-/// sends them into a frenzy as strong as those kills before it make it: walking and attacking
-/// faster, fading away (slower for a fighter in melee). A new one replaces what's left of the last.
+/// sends them into a frenzy, or builds on the one they're in (`Frenzy::after_kill`): walking and
+/// attacking faster for as long as the kills keep coming.
 pub(super) fn feed_frenzy(
     timeline: Res<LocalTimeline>,
     mut lobby: ResMut<Lobby>,
     killed: Query<(&InRoom, &Dead), (With<Zombie>, Added<Dead>)>,
-    mut killers: Query<(&PlayerId, &ClassId, &InRoom, &mut Frenzy), Without<Zombie>>,
+    mut killers: Query<(&PlayerId, &InRoom, &mut Frenzy), Without<Zombie>>,
 ) {
     let now = timeline.tick().0;
     for (room, dead) in &killed {
-        let Some(before) = lobby.count_zombie_kill(room.key, dead.killer) else { continue };
+        if lobby.count_zombie_kill(room.key, dead.killer).is_none() {
+            continue;
+        }
         // Against the waves, kills are counted, but frenzies come from items.
         if lobby.pve(room.key) {
             continue;
         }
         // Its killer may have left the arena since (its shot still flying): counted all the same.
-        let Some((_, class, _, mut frenzy)) = killers.iter_mut().find(|(id, _, r, _)| id.0 == dead.killer && *r == room) else { continue };
-        let melee = matches!(class.def().attack.kind, AttackKind::Melee { .. });
-        *frenzy = Frenzy::after_kill(now, before, melee);
+        let Some((_, _, mut frenzy)) = killers.iter_mut().find(|(id, r, _)| id.0 == dead.killer && *r == room) else { continue };
+        *frenzy = frenzy.after_kill(now);
     }
 }
 

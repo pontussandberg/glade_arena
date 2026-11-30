@@ -72,6 +72,8 @@ impl Plugin for RenderPlugin {
         ));
         app.insert_resource(ControlsOpen(load_setting(CONTROLS_KEY).as_deref() == Some("open")));
         app.add_systems(Startup, setup_scene);
+        // Before the UI looks at the buttons too: a button of its own held as the window was left is let go with them.
+        app.add_systems(PreUpdate, input::let_go_on_blur.after(bevy::input::InputSystems).before(bevy::ui::UiSystems::Focus));
         // Right after the network's updates are in, before anything this frame reads positions.
         app.init_resource::<crate::feedback::LatestClock>();
         app.add_systems(
@@ -92,7 +94,7 @@ impl Plugin for RenderPlugin {
                 // material with its body.
                 show_frost.after(crate::rig::Posing),
                 align_to_world.after(crate::rig::Posing).after(fly_shots),
-                (update_status, update_key_hints, fold_controls, show_crosshair, show_click_hint),
+                (update_status, show_refusal.after(crate::rooms::LobbyNews), update_key_hints, fold_controls, show_crosshair, show_click_hint),
                 (mark_relations, light_buttons),
             ),
         );
@@ -308,6 +310,7 @@ fn setup_scene(
                 .spawn((crate::esc_menu::HomeButton, HudButton, button_fill(palette::ui::PANEL), home, BorderColor::all(palette::ui::MUTED.with_alpha(0.5))))
                 .with_children(|button| pixel_art(button, HOUSE, 2.0, palette::ui::TEXT));
             corner.spawn((Status, ui_text("connecting...", 12.0, palette::ui::TEXT)));
+            corner.spawn(refusal_line(false, 12.0));
             let sign = corner.spawn(fold_sign(false, HUD_FOLD_SIGN, palette::ui::MUTED)).id();
             let label = corner.spawn(ui_text("Controls", 12.0, palette::ui::MUTED)).id();
             corner.spawn((ControlsHeader { sign }, fold_header())).add_children(&[sign, label]);

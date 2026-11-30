@@ -297,9 +297,18 @@ fn add_rigs(
         let size = drawn_size(*class, elite.is_some());
         let elbows = [(); 2].map(|_| commands.spawn((Transform::from_translation(class_moves.elbow_at), Visibility::default())).id());
         let knees = [(); 2].map(|_| commands.spawn((Transform::from_translation(RIG_KNEE), Visibility::default())).id());
+        // A monster's shadow is its body's alone, without its head, limbs, weapon or cloth: every
+        // part that casts one is drawn again for the sun, and a crowd of them is what there's
+        // least room for. A hero's is whole, and a boss's: it comes alone, and big, where half
+        // a shadow shows.
+        let whole_shadow = class.def().mob.is_none() || class.def().is_boss();
         let mut part = |mesh: &Handle<Mesh>, material: &Handle<PlainMaterial>, at: Vec3| {
             let transform = Transform::from_translation(at);
-            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), transform)).id()
+            let mut part = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), transform));
+            if !whole_shadow {
+                part.insert(NotShadowCaster);
+            }
+            part.id()
         };
         let own = &body.0;
         let rig = Rig {
@@ -364,7 +373,7 @@ fn add_rigs(
         }
         commands.entity(player).add_children(&[rig.head, rig.arms[0], rig.arms[1], rig.legs[0], rig.legs[1]]);
         if let Some(wardrobe) = &handles.wardrobe {
-            crate::cloth::dress(&mut commands, player, (rig.legs, rig.knees, rig.arms[0]), own, wardrobe);
+            crate::cloth::dress(&mut commands, player, (rig.legs, rig.knees, rig.arms[0]), own, wardrobe, whole_shadow);
         }
         let figure = class.def().figure();
         if matches!(rig.moves.held, Held::Gripped { .. }) {
@@ -520,13 +529,13 @@ fn pose_rigs(
         // a frame early) has just happened: not yet to come, which would drop the pose back to
         // carrying for a frame.
         let since_throw = |tick: Option<u32>, seen: Option<u32>| match seen.filter(|&s| tick.is_none_or(|t| t <= s)) {
-            Some(seen) => Some((present - seen as f32).max(0.0)),
-            None => tick.map(|t| (now - t as f32).max(0.0)),
+            Some(seen) => Some(ticks_since(present, seen).max(0.0)),
+            None => tick.map(|t| ticks_since(now, t).max(0.0)),
         };
         // Ours: news of the attack going off arrives a moment (`ME_BEHIND_TICKS`) before our clock
         // gets there; until it does, it's still winding up, so the strike plays out in full.
         let windup = SeenThrows::windup(seen, attack)
-            .or_else(|| attack.swing.filter(|swing| is_me && attack.released_at.is_some_and(|at| at >= swing.started_at && now < at as f32)));
+            .or_else(|| attack.swing.filter(|swing| is_me && attack.released_at.is_some_and(|at| at >= swing.started_at && now < at as TickTime)));
         // Ours, a shot the server will hold drawn (the attack button held for the tick its
         // windup's over, as sent: `sim::release_attack`) is held from the first, before its word
         // that it is, so it doesn't start its strike only to draw back.
@@ -600,17 +609,17 @@ fn pose_rigs(
         // throw, `held_drive`), another's as soon as its spear is seen (it's released then).
         let seen_throw = seen.and_then(|seen| seen.attack).filter(|_| !is_me);
         let drive = held_drive(*class, moves, attack);
-        let let_go = attack.released_at.filter(|&at| now >= at as f32 + drive).max(seen_throw);
+        let let_go = attack.released_at.filter(|&at| ticks_since(now, at) >= drive).max(seen_throw);
         // Empty once the flying spear has left the hand (or it's late: `empty_hands`).
         let thrown = attack.released_at.max(seen_throw);
         let rearming = thrown.filter(|_| moves.throws && matches!(def.attack.kind, AttackKind::Projectile { .. }) && released.is_some_and(|s| s < rearm));
-        let mut late = thrown.is_some_and(|at| present > at as f32 + drive + MAX_HOLD_TICKS);
+        let mut late = thrown.is_some_and(|at| ticks_since(present, at) > drive + MAX_HOLD_TICKS);
         // Our own hand letting go this frame: just how it was posed as it did, between frames.
         let frame_ticks = dt * TICK_HZ as f32;
         let released_from = match let_go {
-            Some(at) if is_me && moves.throws && held_at.let_go != let_go && now - (at as f32 + drive) < frame_ticks => {
-                let back = (dt - (now - (at as f32 + drive)) / TICK_HZ as f32).clamp(0.0, dt);
-                let posed = pose_releasing(*class, moves, attack, &rig.joints, back, at as f32, flick, (facing.look, step, rig.walking, stride));
+            Some(at) if is_me && moves.throws && held_at.let_go != let_go && ticks_since(now, at) - drive < frame_ticks => {
+                let back = (dt - (ticks_since(now, at) - drive) / TICK_HZ as f32).clamp(0.0, dt);
+                let posed = pose_releasing(*class, moves, attack, &rig.joints, back, at as TickTime, flick, (facing.look, step, rig.walking, stride));
                 let placed = Transform { translation: body.translation.with_y(posed.body.translation.y), ..posed.body };
                 Some(held_in_world(&placed, &posed))
             }
@@ -638,7 +647,7 @@ fn pose_rigs(
         let lunge = rig.glide * free;
         let stagger = chilled.map_or(0.0, |chilled| {
             let span = chilled.lifted;
-            if span.covers(now) { ((now - span.from as f32) / (span.until - span.from).max(1) as f32 * std::f32::consts::PI).sin() } else { 0.0 }
+            if span.covers(now) { (ticks_since(now, span.from) / (span.until - span.from).max(1) as f32 * std::f32::consts::PI).sin() } else { 0.0 }
         });
         target.lean += BREATH_LEAN * breath - DASH_LEAN * lunge + STAGGER_LEAN * stagger;
         target.head_dip += 0.4 * BREATH_LEAN * breath - 0.12 * lunge - 0.3 * stagger;
@@ -686,7 +695,7 @@ fn pose_rigs(
             let ahead_of_news = released_from.filter(|_| held_at.launched < let_go && !late);
             let flying = match (ahead_of_news, let_go, def.attack.kind.shot()) {
                 (Some(from), Some(at), Some(shot)) => {
-                    let flown = (now - (at as f32 + drive)).max(0.0) / TICK_HZ as f32 * shot.speed;
+                    let flown = (ticks_since(now, at) - drive).max(0.0) / TICK_HZ as f32 * shot.speed;
                     let climb = mode.climb;
                     let flying = Transform { translation: from.translation + arena::to_world(facing.look * flown, climb * flown), ..from };
                     let ground = map.as_ref().map_or(f32::NEG_INFINITY, |map| map.map().height_at(arena::to_gameplay(flying.translation)));
@@ -702,7 +711,7 @@ fn pose_rigs(
             let at = match flying {
                 Some(flying) => {
                     // What it hangs from: the fighter, its weapon arm and elbow (see `add_rigs`).
-                    let elbow = Transform::from_translation(placed.translation.with_y(0.0))
+                    let elbow = throw::lifted(&placed, &posed)
                         * posed.body
                         * Transform::from_translation(RIG_SHOULDER).with_rotation(posed.arms[0])
                         * Transform::from_translation(moves.elbow_at).with_rotation(posed.elbows[0]);
@@ -806,10 +815,10 @@ mod tests {
                 if now >= release as f32 + drive {
                     // The frame the hand lets go: posed just as it did.
                     let back = dt - (now - (release as f32 + drive)) / TICK_HZ as f32;
-                    break pose_releasing(class, moves, &attack, &joints, back, release as f32, 0.0, (Vec2::X, Vec2::ZERO, 0.0, 0.0));
+                    break pose_releasing(class, moves, &attack, &joints, back, release as TickTime, 0.0, (Vec2::X, Vec2::ZERO, 0.0, 0.0));
                 }
                 let released = attack.released_at.map(|at| now - at as f32);
-                let (shown, shown_released, ahead) = ahead_of_springs(class, moves, attack.winding_up(), released, now);
+                let (shown, shown_released, ahead) = ahead_of_springs(class, moves, attack.winding_up(), released, now as TickTime);
                 let (draw, throw, _) = strike_phase(class, moves, &attack, shown, shown_released, ahead);
                 joints.follow(&targets(moves, Phase { draw, throw, dashing: 0.0 }, Vec2::ZERO, 0.0), dt, moves);
             };

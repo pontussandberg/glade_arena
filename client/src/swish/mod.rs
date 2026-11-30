@@ -154,6 +154,12 @@ fn faded(fades: &[Handle<PlainMaterial>], t: f32) -> &Handle<PlainMaterial> {
     &fades[((t * MARK_FADES as f32) as usize).min(MARK_FADES - 1)]
 }
 
+/// How far behind (seconds) a shedder's clock (the drips' and embers', each shed one after another) may be and still be caught up drop by drop. One
+/// starts at nought and is only set to now on a frame it isn't shedding: a fighter or shot that
+/// sheds from the first frame it's seen would otherwise shed all the game's time so far at once.
+/// And a long frame sheds no more than this much either.
+pub(crate) const SHED_BACKLOG: f32 = 0.1;
+
 /// A pseudo-random number in 0..1 from `seed` and `i`: the same impact breaks the same way.
 pub(crate) fn noise(seed: u32, i: u32) -> f32 {
     let mut x = seed.wrapping_mul(0x9E37_79B9) ^ i.wrapping_mul(0x85EB_CA6B);

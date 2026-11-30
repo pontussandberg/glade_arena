@@ -45,10 +45,12 @@ impl ComputedStates for Picking {
 pub struct Me {
     pub guest_id: u32,
     pub name: String,
+    /// What lets us back into our place if the connection drops (`Hello::rejoin`).
+    pub rejoin: u64,
 }
 
 /// The rooms there are, as the server last listed them.
-#[derive(Resource, Default, Debug)]
+#[derive(Resource, Default, Debug, PartialEq)]
 pub struct RoomList(pub Vec<RoomSummary>);
 
 
@@ -124,11 +126,11 @@ fn shown_on(screen: &Screen) -> bool {
 }
 
 /// The leaderboards, as the server last sent them: each party size's best runs, best first.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, PartialEq)]
 pub struct Leaderboards(pub Vec<arena_shared::rooms::HighScore>);
 
 /// The room we're in, if any.
-#[derive(Resource, Default, Debug)]
+#[derive(Resource, Default, Debug, PartialEq)]
 pub struct CurrentRoom(pub Option<RoomView>);
 
 impl CurrentRoom {
@@ -202,6 +204,34 @@ fn note_map_change(time: Res<Time>, map: Res<CurrentMap>, mut changed: ResMut<Ma
 #[derive(Resource, Default, Debug)]
 pub struct Notice(pub Option<String>);
 
+/// How long a refusal is shown in the arena (seconds).
+const REFUSAL_SECONDS: f32 = 4.0;
+
+/// Why the server last refused a request of ours, and when (`Time::elapsed_secs`): for the
+/// arena, where the lobby's `Notice` isn't drawn. Shown a short while (`REFUSAL_SECONDS`), and
+/// one from before we went in isn't shown there at all.
+#[derive(Resource, Default, Debug)]
+pub struct Refusal(Option<(String, f32)>);
+
+impl Refusal {
+    /// What to show at `now`: the refusal while it's fresh, else nothing.
+    pub fn shown(&self, now: f32) -> &str {
+        match &self.0 {
+            Some((why, at)) if now - at < REFUSAL_SECONDS => why,
+            _ => "",
+        }
+    }
+}
+
+fn forget_refusal(mut refusal: ResMut<Refusal>) {
+    refusal.0 = None;
+}
+
+/// The server turned us away (`LobbyEvent::TurnedAway`), and why: shown instead of the
+/// connection's trouble, and it isn't tried again by itself (`connect_again`).
+#[derive(Resource, Default, Debug)]
+pub struct TurnedAway(pub Option<String>);
+
 /// The room to join (or make and start) as soon as we're welcomed, skipping the browser.
 #[derive(Resource, Default, Clone, Debug)]
 pub struct QuickJoin(pub Option<String>);
@@ -223,7 +253,9 @@ impl Plugin for RoomsNetPlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>().add_computed_state::<Picking>();
         app.init_resource::<RoomList>().init_resource::<Leaderboards>().init_resource::<TextPrompt>().init_resource::<CurrentRoom>().init_resource::<CurrentMap>();
-        app.init_resource::<Notice>().init_resource::<Leaving>().init_resource::<MapChangedAt>();
+        app.init_resource::<Notice>().init_resource::<TurnedAway>().init_resource::<Leaving>().init_resource::<MapChangedAt>();
+        app.init_resource::<Refusal>().add_systems(OnEnter(Screen::InGame), forget_refusal);
+        app.insert_resource(KeptTake::kept());
         app.insert_resource(QuickJoin(self.quick_join.clone()));
         app.insert_resource(StoredName(self.guest_name.clone()));
         app.add_systems(Update, (say_hello, read_lobby_events, send_class_choice, enter_game, note_map_change).chain().in_set(LobbyNews));
@@ -241,11 +273,12 @@ pub fn leave_room(sender: &mut MessageSender<RoomRequest>, leaving: &mut Leaving
     request(sender, RoomRequest::Leave);
 }
 
-/// Once connected (again after a reconnect): who we were last time.
-fn say_hello(stored: Res<StoredName>, client: Single<(&mut MessageSender<Hello>, Ref<Connected>), With<Client>>) {
+/// Once connected (again after a reconnect): who we were last time, and the key to our place if
+/// it's held for us.
+fn say_hello(stored: Res<StoredName>, me: Option<Res<Me>>, client: Single<(&mut MessageSender<Hello>, Ref<Connected>), With<Client>>) {
     let (mut sender, connected) = client.into_inner();
     if connected.is_added() {
-        sender.send::<Reliable>(Hello { guest_name: stored.0.clone() });
+        sender.send::<Reliable>(Hello { guest_name: stored.0.clone(), rejoin: me.map(|me| me.rejoin) });
     }
 }
 
@@ -257,7 +290,8 @@ fn read_lobby_events(
     (mut list, mut boards, mut prompt): (ResMut<RoomList>, ResMut<Leaderboards>, ResMut<TextPrompt>),
     mut room: ResMut<CurrentRoom>,
     mut current_map: ResMut<CurrentMap>,
-    mut notice: ResMut<Notice>,
+    (mut notice, mut kept, mut turned_away): (ResMut<Notice>, ResMut<KeptTake>, ResMut<TurnedAway>),
+    (time, mut refusal): (Res<Time>, ResMut<Refusal>),
     mut leaving: ResMut<Leaving>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
@@ -265,20 +299,37 @@ fn read_lobby_events(
     let Ok((mut receiver, mut sender)) = client.single_mut() else { return };
     for event in receiver.receive() {
         match event {
-            LobbyEvent::Welcome { guest_id, name } => {
-                info!(guest_id, name, "welcome");
+            LobbyEvent::Welcome { guest_id, name, rejoin, resumed } => {
+                info!(guest_id, name, resumed, "welcome");
                 save_guest_name(&name);
-                commands.insert_resource(Me { guest_id, name });
-                if let Some(name) = &quick_join.0 {
-                    request(&mut sender, RoomRequest::QuickJoin(name.clone()));
+                commands.insert_resource(Me { guest_id, name, rejoin });
+                turned_away.0 = None;
+                // Back in a held place, we're where we were. Otherwise we're new to the server
+                // (our place wasn't held, or it's another run of it): in no room, whatever we
+                // were in before the connection dropped.
+                if !resumed {
+                    if room.0.take().is_some() {
+                        leaving.0 = false;
+                        next.set(Screen::Home);
+                    }
+                    if let Some(name) = &quick_join.0 {
+                        request(&mut sender, RoomRequest::QuickJoin(name.clone()));
+                    }
                 }
                 if *screen.get() == Screen::Connecting {
                     next.set(Screen::Home);
                 }
             }
-            LobbyEvent::RoomList(rooms) => list.0 = rooms,
-            LobbyEvent::HighScores(scores) => boards.0 = scores,
+            // Only news counts as a change, here and for the room below: the lobby's panel is
+            // built anew, scrolled back to its top, each time one of these changes.
+            LobbyEvent::RoomList(rooms) => {
+                list.set_if_neq(RoomList(rooms));
+            }
+            LobbyEvent::HighScores(scores) => {
+                boards.set_if_neq(Leaderboards(scores));
+            }
             LobbyEvent::NameYourScore { .. } => prompt.asked(&event),
+            LobbyEvent::Take(take) => kept.keep(take),
             LobbyEvent::Room(view) => {
                 // Practice goes straight in: home until our fighter's there.
                 if room.0.is_none() {
@@ -288,11 +339,7 @@ fn read_lobby_events(
                     }
                 }
                 current_map.set_if_neq(CurrentMap(view.map));
-                // Only news counts as a change: what's built from the room isn't built again for
-                // nothing.
-                if room.0.as_ref() != Some(&view) {
-                    room.0 = Some(view);
-                }
+                room.set_if_neq(CurrentRoom(Some(view)));
             }
             LobbyEvent::Left(reason) => {
                 room.0 = None;
@@ -305,7 +352,14 @@ fn read_lobby_events(
                     next.set(Screen::Home);
                 }
             }
-            LobbyEvent::Refused(why) => notice.0 = Some(why),
+            LobbyEvent::Refused(why) => {
+                refusal.0 = Some((why.clone(), time.elapsed_secs()));
+                notice.0 = Some(why);
+            }
+            LobbyEvent::TurnedAway(why) => {
+                warn!(why, "turned away by the server");
+                turned_away.0 = Some(why);
+            }
         }
     }
 }
@@ -326,22 +380,48 @@ fn send_class_choice(
     }
 }
 
-/// Into the arena once our fighter is there; out when it's gone: to the room's lobby, or home
-/// from practice or once we've left the room.
+/// Into the arena once our fighter is there and we're playing it; out when it's gone, or when
+/// we've stepped out to the room's lobby and left it standing (it stays in the match, and is
+/// ours again when we go back in): to the room's lobby, or home from practice or once we've
+/// left the room.
 fn enter_game(
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
     room: Res<CurrentRoom>,
+    guest: Option<Res<Me>>,
     leaving: Res<Leaving>,
     me: Query<(), (With<PlayerId>, With<crate::Me>)>,
 ) {
-    match (screen.get(), me.is_empty()) {
+    // As the room says: a fighter of ours alone doesn't tell the two apart.
+    let playing = room.0.as_ref().zip(guest).is_some_and(|(room, guest)| room.member(guest.guest_id).is_some_and(|member| member.in_arena));
+    match (screen.get(), me.is_empty() || !playing) {
         (Screen::Home | Screen::Room, false) => next.set(Screen::InGame),
         (Screen::InGame, true) => {
             let in_lobby = room.0.as_ref().is_some_and(|r| !r.practice) && !leaving.0;
             next.set(if in_lobby { Screen::Room } else { Screen::Home });
         }
         _ => {}
+    }
+}
+
+/// The take of our practice play we were last handed (`LobbyEvent::Take`), for a bot to play back
+/// (`RoomRequest::PlaceBot`). Ours alone: the browser keeps it (`localStorage`) across reloads.
+#[derive(Resource, Default)]
+pub struct KeptTake(pub Option<arena_shared::protocol::Take>);
+
+const TAKE_KEY: &str = "arena.take";
+
+impl KeptTake {
+    /// The one the browser has kept, if it still reads.
+    fn kept() -> KeptTake {
+        KeptTake(load_setting(TAKE_KEY).and_then(|text| arena_shared::protocol::Take::from_text(&text)))
+    }
+
+    fn keep(&mut self, take: arena_shared::protocol::Take) {
+        if let Some(text) = take.to_text() {
+            save_setting(TAKE_KEY, &text);
+        }
+        self.0 = Some(take);
     }
 }
 

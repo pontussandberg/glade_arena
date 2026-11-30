@@ -90,7 +90,7 @@ pub fn start_attack_hasted(tick: u32, class: ClassId, input: &PlayerInput, mut s
     {
         let primed = state.primed.is_some();
         let haste = haste + state.primed.map_or(0.0, |(_, speed)| speed);
-        state.swing = Some(Swing { started_at: tick, dir, quick: state.quick_at(tick as f32), hastened: false, haste, primed, held: 0, aside: input.aside });
+        state.swing = Some(Swing { started_at: tick, dir, quick: state.quick_at(tick as crate::protocol::TickTime), hastened: false, haste, primed, held: 0, aside: input.aside });
     }
     state
 }

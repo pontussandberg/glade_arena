@@ -14,7 +14,7 @@ pub const SERVER_PORT: u16 = 5888;
 pub const GAME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Includes the class file's hash: clients built with different class numbers can't connect.
-pub const PROTOCOL_ID: u64 = 0xA4E7_0009 ^ crate::classes::classes_hash();
+pub const PROTOCOL_ID: u64 = 0xA4E7_000E ^ crate::classes::classes_hash();
 /// Netcode key shared by server and client. Fine for local dev; real auth will have the
 /// account service mint connect tokens instead (see README).
 pub const DEV_PRIVATE_KEY: [u8; 32] = [0; 32];
@@ -109,14 +109,15 @@ pub const HASTE_FACTOR: f32 = 1.5;
 pub const HASTE_TICKS: u32 = 2 * TICK_HZ as u32;
 
 // Frenzy (`protocol::Frenzy`): killing a zombie makes its killer walk and attack faster for a
-// while, more with every zombie it has killed this match.
-/// The first kill's frenzy (a share of speed: 0.1 = 10%), and how much stronger each kill makes
-/// the next one's.
+// while, and each further kill before that while is up makes it more and starts the while again.
+// Left to run out, it's gone whole, and the next kill is a first one.
+/// The first kill's frenzy (a share of speed: 0.1 = 10%), how much each kill on top of it adds,
+/// and the most it comes to.
 pub const FRENZY_BASE: f32 = 0.10;
 pub const FRENZY_PER_KILL: f32 = 0.02;
-/// How long it takes to fade, for a fighter attacking from range and one in melee.
-pub const FRENZY_RANGED_TICKS: u32 = 5 * TICK_HZ as u32 / 2;
-pub const FRENZY_MELEE_TICKS: u32 = 5 * TICK_HZ as u32;
+pub const FRENZY_MOST: f32 = 1.0;
+/// How long it lasts after the latest kill.
+pub const FRENZY_TICKS: u32 = 6 * TICK_HZ as u32;
 
 // Waygates (in `map.rs`): stepping onto one end puts a fighter on the other.
 /// How close (center to center) a fighter has to come to an end to go through.

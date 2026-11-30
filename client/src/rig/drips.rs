@@ -5,7 +5,7 @@
 use super::*;
 
 use crate::plain::PlainMaterial;
-use crate::swish::noise;
+use crate::swish::{SHED_BACKLOG, noise};
 
 /// Drops dripping off a primed blade: how many a second, how hard they're pulled down (m/s²), how
 /// long each lasts (seconds, least and most), how big (meters, least and most), how drawn out
@@ -61,6 +61,7 @@ pub(super) fn shed_drips(
             continue;
         };
         let Ok(held) = helds.get(rig.held) else { continue };
+        rig.drips.0 = rig.drips.0.max(now - SHED_BACKLOG);
         while rig.drips.0 <= now {
             let shed = rig.drips.1;
             rig.drips = (rig.drips.0 + 1.0 / DRIPS_PER_SECOND, shed.wrapping_add(1));
@@ -93,6 +94,7 @@ pub(super) fn drip_from_shots(
             drips.0 = now;
             continue;
         }
+        drips.0 = drips.0.max(now - SHED_BACKLOG);
         while drips.0 <= now {
             let shed = drips.1;
             *drips = ShotDrips(drips.0 + 1.0 / FLYING_DRIPS_PER_SECOND, shed.wrapping_add(1));

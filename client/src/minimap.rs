@@ -485,7 +485,7 @@ fn update_markers(
             continue;
         };
         place(&mut node, current.map(), &view, pickup.at, MARKER);
-        let wanted = pickup.back_at.map(|back_at| ((back_at as f32 - now) / TICK_HZ as f32).ceil().max(1.0) as u32);
+        let wanted = pickup.back_at.map(|back_at| (ticks_until(now, back_at) / TICK_HZ as f32).ceil().max(1.0) as u32);
         if marker.showing == wanted {
             continue;
         }

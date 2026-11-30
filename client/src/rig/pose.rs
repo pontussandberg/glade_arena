@@ -553,14 +553,14 @@ fn soft_min(a: f32, b: f32) -> f32 {
 /// or two after. A windup that will have gone off by then has, unless it's a shot held drawn
 /// (`Swing::held`), whose going off is the server's word (`windup` and `released` as for
 /// `strike_phase`).
-pub(crate) fn ahead_of_springs(class: ClassId, moves: &Moves, windup: Option<Swing>, released: Option<f32>, now: f32) -> (Option<Swing>, Option<f32>, f32) {
+pub(crate) fn ahead_of_springs(class: ClassId, moves: &Moves, windup: Option<Swing>, released: Option<f32>, now: TickTime) -> (Option<Swing>, Option<f32>, TickTime) {
     let attack = &class.def().attack;
     // A thrower's hand needn't be at the contact pose as it goes off: the spear leaves from
     // wherever the hand is then (`pose_releasing`).
     let lead = if moves.throws { 0.0 } else { crate::spring::Spring::lag(moves.stiffness, moves.damping) * TICK_HZ as f32 };
-    let ahead = now + lead;
+    let ahead = now + lead as TickTime;
     match windup {
-        Some(swing) if swing.held == 0 && ahead >= swing.releases_at(attack) as f32 => (None, Some((ahead - swing.releases_at(attack) as f32) * swing.speed(attack)), ahead),
+        Some(swing) if swing.held == 0 && ahead >= swing.releases_at(attack) as TickTime => (None, Some(ticks_since(ahead, swing.releases_at(attack)) * swing.speed(attack)), ahead),
         _ => (windup, released.map(|since| since + lead), ahead),
     }
 }
@@ -573,7 +573,7 @@ pub(crate) fn ahead_of_springs(class: ClassId, moves: &Moves, windup: Option<Swi
 /// stays drawn till then, and strikes as it goes); then the rest of the strike, and the
 /// follow-through easing back to carrying. Smear: how far the weapon is stretched out
 /// (0..1), longest as the strike is done.
-pub(crate) fn strike_phase(class: ClassId, moves: &Moves, attack: &AttackState, windup: Option<Swing>, released: Option<f32>, now: f32) -> (f32, f32, f32) {
+pub(crate) fn strike_phase(class: ClassId, moves: &Moves, attack: &AttackState, windup: Option<Swing>, released: Option<f32>, now: TickTime) -> (f32, f32, f32) {
     let def = class.def();
     let strike_ticks = |swing: &Swing| strike_ticks(class, moves, swing);
     // The draw: quick to `COIL` of it by `draw_end`, the rest through the hold until the strike

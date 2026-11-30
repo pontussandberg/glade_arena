@@ -67,8 +67,9 @@ pub(super) fn fighter(id: PeerId, class: ClassId, room: InRoom, team: Team, at: 
     )
 }
 
-/// A room member's fighter, as `class`, on `team`. Despawned with the client's link when it
-/// disconnects; `rooms.rs` despawns it when the member leaves the room.
+/// A room member's fighter, as `class`, on `team`. Not gone with its client's link by itself
+/// (`Lifetime::Persistent`): `rooms.rs` removes it when the member leaves the room, which a
+/// client that disconnects does too, unless its place in a match is being held for it.
 pub(super) fn spawn_player(commands: &mut Commands, link: Entity, id: PeerId, class: ClassId, room: InRoom, team: Team) -> Entity {
     commands
         .spawn((
@@ -80,7 +81,7 @@ pub(super) fn spawn_player(commands: &mut Commands, link: Entity, id: PeerId, cl
             PlayerInput::default(),
             (Satchel::default(), ItemState::default()),
             // Replication starts in `place_players`, once it has a real position.
-            ControlledBy { owner: link, lifetime: default() },
+            ControlledBy { owner: link, lifetime: Lifetime::Persistent },
         ))
         .id()
 }
@@ -121,10 +122,10 @@ pub(super) fn place_players(
             input.move_to = None;
         }
         let mut player = commands.entity(entity);
-        player.remove::<NeedsSpawnPoint>();
+        player.try_remove::<NeedsSpawnPoint>();
         // New players start replicating here, so clients never see a placeholder position.
         if !replicated {
-            player.insert(replicated_player(id.0));
+            player.try_insert(replicated_player(id.0));
         }
     }
 }
@@ -140,7 +141,7 @@ pub(super) fn respawn(
     for (player, max, mut health, (mut chilled, mut hasted, mut frenzy, mut fury), mut attack, (mut cooldowns, mut dashing), mut dead) in &mut dead {
         if !dead.placed && now + PLACE_BEFORE_RESPAWN_TICKS >= dead.respawn_at {
             dead.placed = true;
-            commands.entity(player).insert(NeedsSpawnPoint);
+            commands.entity(player).try_insert(NeedsSpawnPoint);
         }
         if now >= dead.respawn_at {
             health.0 = max.0;
@@ -187,7 +188,7 @@ pub(super) fn count_down_respawns(
                 respawning.set_if_neq(secs);
             }
             None => {
-                commands.entity(player).insert(secs);
+                commands.entity(player).try_insert(secs);
             }
         }
     }

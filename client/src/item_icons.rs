@@ -321,25 +321,6 @@ fn art(item: Item) -> Art {
             ],
             &[('s', 0xC8D8E8), ('S', 0xFFFFFF), ('c', 0x7AA8C8)],
         ),
-        // A totem's carved face, war paint on it, eyes burning.
-        Item::BerserkerTotem => (
-            &[
-                "...kkkkkkk...",
-                "..kWwWwWwWk..",
-                "..kwrwwwrwk..",
-                "..kweWwWewk..",
-                "..kwwwwwwwk..",
-                "..kwrrrrrwk..",
-                "..kwrWWWrwk..",
-                "..kkkkkkkkk..",
-                "....kwWwk....",
-                "....kwWwk....",
-                "....kwWwk....",
-                "....kwWwk....",
-                "....kkkkk....",
-            ],
-            &[('w', 0x7A4E28), ('W', 0xB07A44), ('r', 0xC82A22), ('e', 0xFFD25A)],
-        ),
         // A shot bouncing off the ground, on its way to the next.
         Item::RicochetCharm => (
             &[
