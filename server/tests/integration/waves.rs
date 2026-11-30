@@ -747,6 +747,46 @@ fn a_monster_climbs_to_prey_up_on_a_roof() {
     assert!(on_the_face, "it got up there without climbing the face of it");
 }
 
+/// Practice's zombies think as the waves' monsters do: one whose prey is up on a roof climbs
+/// to it.
+#[test]
+fn a_practice_zombie_climbs_to_us_up_on_a_roof() {
+    use arena_shared::map::Map;
+    let map = MapId::Crossing.map();
+    let (perch, top, ground) = map
+        .tiles()
+        .filter_map(|(t, _)| {
+            let perch = Map::center(t);
+            let top = map.surface_at(perch, f32::INFINITY);
+            let high = top.is_finite() && top > map.height_at(perch) + 3.0 && !map.on_foot(perch, top);
+            let ground = map.nearest_walkable(t, 3).map(Map::center)?;
+            high.then_some((perch, top, ground))
+        })
+        .next()
+        .expect("something to be up on");
+    let mut p = Party::new(5909, "revenant", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && player::<Health>(&mut p.server, 1).is_some());
+    let up_there = |p: &mut Party| {
+        let world = p.server.world_mut();
+        for (id, mut pos, mut motion) in world.query::<(&PlayerId, &mut Pos, &mut Motion)>().iter_mut(world) {
+            if id.0 == peer(1) {
+                (pos.0, *motion) = (perch, Motion { height: top, ..default() });
+            }
+        }
+    };
+    for _ in 0..5 {
+        up_there(&mut p);
+        p.update();
+    }
+    p.ask(RoomRequest::PlaceZombies { at: ground, count: 1 });
+    p.until(Duration::from_secs(30), "the zombie up there with us", |p| {
+        up_there(p);
+        let world = p.server.world_mut();
+        world.query::<(&Team, &Pos, &Motion)>().iter(world).any(|(t, at, motion)| t.0 == ZOMBIES && at.0.distance(perch) <= 1.2 && motion.height >= top - 0.45)
+    });
+}
+
 /// Practice's horde: fifty slow zombies at once, in rows where asked, none on top of another nor
 /// of us; another asked for there goes round the first.
 #[test]

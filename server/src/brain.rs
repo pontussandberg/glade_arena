@@ -170,7 +170,7 @@ pub(crate) enum Deed {
 #[derive(Resource, Default)]
 pub(crate) struct Deeds(Vec<Deed>);
 
-type Prey<'w, 's> = Query<'w, 's, (&'static Pos, &'static InRoom, &'static Team, &'static Motion), (With<PlayerId>, Without<Zombie>, Without<Untouchable>, Without<Sheltered>, InPlay)>;
+type Prey<'w, 's> = Query<'w, 's, (&'static Pos, &'static InRoom, &'static Team, &'static Motion), (With<PlayerId>, Without<Zombie>, Without<Untouchable>, Without<Sheltered>, Without<crate::dummies::Dummy>, InPlay)>;
 
 /// Each monster's think: whom it goes for, where it walks, whether it attacks, and its tricks.
 #[allow(clippy::type_complexity)]

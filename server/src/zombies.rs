@@ -1,8 +1,8 @@
 //! Zombies, roaming lobby matches until they're won: every so often one rises at the spawn point
 //! farthest from everyone, shambles toward the nearest fighter and claws at it once it's in
 //! reach. They're fighters like any other (hit, slowed, frozen and killed like anyone) on their
-//! own side (`rooms::ZOMBIES`), only driven by the server instead of a client: it sets their
-//! intent (`PlayerInput`) as a player's commands would. A dead one is gone for good. Killing one
+//! own side (`rooms::ZOMBIES`), only driven by the server instead of a client: the monsters'
+//! brain (`brain::think`) sets their intent (`PlayerInput`) as a player's commands would. A dead one is gone for good. Killing one
 //! scores nothing toward the match, but sends its killer into a frenzy (`Frenzy`).
 
 use std::collections::HashMap;
@@ -79,34 +79,14 @@ pub(super) fn raise_zombies(
     }
 }
 
-/// Each zombie goes for the nearest fighter in its room that's in play: walks toward it, or once
-/// it's well within its claws' reach, swipes at it (the swipe's windup roots it, as anyone's
-/// does, so stepping away from it dodges). With no one to go for, it stands.
-pub(super) fn chase(
-    // The waves' monsters think for themselves (`brain.rs`).
-    mut zombies: Query<(&Pos, &ClassId, &InRoom, &mut PlayerInput), (With<Zombie>, Without<Mob>, InPlay)>,
-    // Fighters, not practice's target dummies.
-    prey: Query<(&Pos, &InRoom), (With<PlayerId>, Without<Zombie>, Without<Untouchable>, Without<crate::dummies::Dummy>, InPlay)>,
-) {
-    for (pos, class, room, mut input) in &mut zombies {
-        let nearest = prey
-            .iter()
-            .filter(|(_, r)| *r == room)
-            .map(|(p, _)| p.0)
-            .min_by(|a, b| a.distance_squared(pos.0).total_cmp(&b.distance_squared(pos.0)));
-        let Some(target) = nearest else {
-            input.move_to = None;
-            continue;
-        };
-        // Well within, so a target standing still is hit, and one stepping back may be too.
-        let reach = class.def().attack.hit_span(false).map_or(0.0, |(_, far)| far) * 0.8;
-        if pos.distance(target) <= reach {
-            input.move_to = None;
-            input.aim = target - pos.0;
-            input.fire = true;
-        } else {
-            input.move_to = Some(target);
-        }
+/// A zombie of a match or of practice thinks as the waves' monsters do (`brain::think`): it's
+/// given a monster's mind as it comes in, worth no bounty. So it goes for the nearest fighter
+/// the same way: by its route, through water that's waded, up to one on a roof, and moved if it
+/// stands stuck.
+pub(super) fn enlist(mut commands: Commands, timeline: Res<LocalTimeline>, zombies: Query<(Entity, &ClassId), (With<Zombie>, Without<Mob>)>) {
+    let now = timeline.tick().0;
+    for (zombie, class) in &zombies {
+        commands.entity(zombie).try_insert(Mob::new(*class, now, 0, None));
     }
 }
 
