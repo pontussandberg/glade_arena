@@ -739,8 +739,11 @@ fn a_monster_climbs_to_prey_up_on_a_roof() {
         let world = p.server.world_mut();
         world.query::<(Entity, &Team, &Health)>().iter(world).filter(|(_, t, h)| t.0 == ZOMBIES && h.alive()).map(|(e, ..)| e).collect::<Vec<_>>()
     };
-    p.until(Duration::from_secs(40), "a monster about", |p| !monsters(p).is_empty());
-    let monster = monsters(&mut p)[0];
+    // One that strikes: one that shoots hangs on the way up for as long as it has a shot, and
+    // which kinds a wave brings is down to chance.
+    let striker = |p: &mut Party| monsters(p).into_iter().find(|m| p.server.world().get::<ClassId>(*m).is_some_and(|class| class.def().attack.kind.shot().is_none()));
+    p.until(Duration::from_secs(40), "a monster that strikes about", |p| striker(p).is_some());
+    let monster = striker(&mut p).unwrap();
     p.server.world_mut().entity_mut(monster).get_mut::<Pos>().unwrap().0 = ground;
     // Us up there, out of harm's way; the rest of the wave held where it is.
     let hold = |p: &mut Party| {
