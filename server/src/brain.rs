@@ -59,20 +59,31 @@ pub(crate) struct Mob {
     /// How it gets at its prey: the route, or, with none on foot, the closest spot it can reach on
     /// foot and a climb from there (`Pursuit`).
     pursuit: Pursuit,
-    /// Where it last stood, and since when it hasn't moved from there (`STUCK_TICKS`).
-    still: (Vec2, u32),
+    /// Since when it has had no way to its prey (`no_way`, `STUCK_TICKS`).
+    no_way_since: u32,
 }
 
-/// How long a monster may stand without moving at all, without fighting its prey, before
-/// it's taken for stuck: moved to the lair nearest its prey to come in again (on a map with no
+/// How long a monster may have no way to its prey (`no_way`), without fighting it, before it's
+/// taken for stuck: moved to the lair nearest its prey to come in again (on a map with no
 /// lairs, the start nearest it), and written up (`report_stuck`). A wave only ends when every
 /// monster is dead, and one stuck where the party can't get at it would hold it open for good.
-/// How little counts as not having moved: more than the crowd's nudges (`NUDGE`), so a stuck
-/// pile jostling in place still counts. How far a lair must be from where it stands to be moved
-/// to, so one stuck at its lair isn't put back there.
+/// How far a lair must be from where it stands to be moved to, so one stuck at its lair isn't
+/// put back there.
 const STUCK_TICKS: u32 = 20 * TICK_HZ as u32;
-const STUCK_MOVED: f32 = 0.5;
 const STUCK_LAIR_AWAY: f32 = 2.0;
+
+/// Whether a monster after its prey has no way to it this tick, going by what its pursuit told
+/// it to do (`Pursuit::act`): nothing (no route on foot, nowhere to climb from, a climb given
+/// up), or a walk into something, its step one the map lets it take no part of (`steps`: the
+/// step, as the sim walks it). A step or a climb the map allows is a way, however little the
+/// crowd round it lets it get on: waiting behind the others is never being stuck.
+fn no_way(act: Act, steps: impl FnOnce(Vec2) -> bool) -> bool {
+    match act {
+        Act::Idle => true,
+        Act::Walk(dir) => !steps(dir),
+        Act::Climb(..) => false,
+    }
+}
 
 /// Where stuck monsters are written up, a line each, to be looked into: this is a failsafe for
 /// something gone wrong in how they find their way, and each one is a case of it. Past the most
@@ -134,7 +145,7 @@ impl Mob {
         let tricks = def.map_or(&[][..], |m| &m.tricks[..]);
         // Each trick's first go comes a while in, not all at once.
         let ready_at = tricks.iter().map(|trick| now + trick_every(trick).map_or(0, |every| fastrand::u32(every / 3..=every))).collect();
-        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default(), still: (Vec2::ZERO, now) }
+        Mob { bounty, burst: false, ready_at, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default(), no_way_since: now }
     }
 }
 
@@ -262,7 +273,7 @@ pub(super) fn think(
             .min_by(|a, b| a.0.distance_squared(pos.0).total_cmp(&b.0.distance_squared(pos.0)));
         let Some((target, target_feet)) = target else {
             // Nothing to go for: standing is waiting, not being stuck.
-            mob.still = (pos.0, now);
+            mob.no_way_since = now;
             input.move_to = None;
             continue;
         };
@@ -277,12 +288,18 @@ pub(super) fn think(
             Some(shot) => shot.edge_reach() * 0.85,
             None => def.attack.hit_span(false).map_or(1.0, |(_, far)| far) * 0.8,
         };
+        // Its way to the prey: the route when there is one; else to the closest spot it can reach on
+        // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
+        let field = fields.0.get(&room.key).map(|(.., field)| field);
+        let act = mob.pursuit.act(map, field, (pos.0, motion.height), (target, target_feet), now);
         // Stuck (`STUCK_TICKS`): to the lair nearest its prey, to come at it afresh from there.
         // Standing in reach of prey it can see, and strike as high or low as it is, is fighting,
-        // not being stuck: the clock starts again. Under prey up on a roof, it isn't.
-        if pos.0.distance(mob.still.0) > STUCK_MOVED || (dist <= reach && sees && level) {
-            mob.still = (pos.0, now);
-        } else if now.saturating_sub(mob.still.1) >= STUCK_TICKS
+        // not being stuck, and so is having a way to it (`no_way`): the clock starts again. Under
+        // prey up on a roof, with no way up, it isn't.
+        let fights = dist <= reach && sees && level;
+        if fights || !no_way(act, |dir| map.step_clear(pos.0, dir, def.move_speed * TICK_DT)) {
+            mob.no_way_since = now;
+        } else if now.saturating_sub(mob.no_way_since) >= STUCK_TICKS
             && let Some(lair) = (if map.lairs.is_empty() { &map.spawn_points } else { &map.lairs })
                 .iter()
                 .copied()
@@ -290,16 +307,12 @@ pub(super) fn think(
                 .min_by(|a, b| a.distance_squared(target).total_cmp(&b.distance_squared(target)))
         {
             report_stuck(lobby.map_id(room), *class, pos.0, target);
-            mob.still = (lair, now);
+            mob.no_way_since = now;
             mob.pursuit = Pursuit::default();
             input.move_to = None;
             deeds.0.push(Deed::ClimbStep { entity, to: lair, feet: map.height_at(lair) });
             continue;
         }
-        // Its way to the prey: the route when there is one; else to the closest spot it can reach on
-        // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
-        let field = fields.0.get(&room.key).map(|(.., field)| field);
-        let act = mob.pursuit.act(map, field, (pos.0, motion.height), (target, target_feet), now);
         let (way, climb) = match act {
             Act::Walk(dir) => (dir, None),
             Act::Climb(to, feet) => (Vec2::ZERO, Some((to, feet))),
@@ -656,5 +669,30 @@ mod tests {
         }
         assert_eq!(shell_spots(map, open, 5, 3.0, 0.4).len(), 5, "out in the open, all of them");
         assert_eq!(shell_spots(map, open, 1, 3.0, 0.4), vec![open]);
+    }
+
+    /// A monster has no way when its pursuit has nothing for it, or walks it into something the
+    /// map lets it take no step into. A step the map allows is a way whoever stands in it, and
+    /// so is a climb.
+    #[test]
+    fn only_one_with_no_way_is_stuck() {
+        let map = MapId::Wilds.map();
+        let step = 0.07;
+        let steps = |pos: Vec2| move |dir: Vec2| map.step_clear(pos, dir, step);
+        let open = map.shop.unwrap() + Vec2::new(0.0, -4.0);
+        assert!(no_way(Act::Idle, steps(open)), "with nothing to do it has a way");
+        for dir in [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y, Vec2::ONE.normalize()] {
+            assert!(!no_way(Act::Walk(dir), steps(open)), "a step over open ground is no way: {dir}");
+        }
+        assert!(!no_way(Act::Climb(open, 1.0), steps(open)), "a climb is no way");
+        // Hard up against the forest at the map's edge, as far as it could walk: on into it
+        // there's no step to take, back out or along it there is.
+        let edge = map.tiles().map(|(t, _)| t).find(|t| map.walkable(*t) && map.get(*t + IVec2::X) == arena_shared::map::Tile::Forest).expect("ground by the forest");
+        let mut at = Map::center(edge);
+        while map.step_clear(at, Vec2::X, step) {
+            at += Vec2::X * map.step_taken(at, Vec2::X, step);
+        }
+        assert!(no_way(Act::Walk(Vec2::X), steps(at)), "into the forest is a way");
+        assert!(!no_way(Act::Walk(Vec2::NEG_X), steps(at)), "back out from the forest is no way");
     }
 }
