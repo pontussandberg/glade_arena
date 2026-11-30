@@ -192,9 +192,10 @@ struct Room {
     things: Vec<Entity>,
     /// Target dummies, in the order they were placed (practice only).
     dummies: Vec<Entity>,
-    /// Zombies asked for this tick (which, how many): they're spawned by commands, so not yet in
-    /// the world to be counted against `MAX_ROOM_MONSTERS` by the next request the same tick.
-    placing: (u32, usize),
+    /// Zombies asked for this frame (when, how many): spawned by commands, they're not in the
+    /// world to be counted against `MAX_ROOM_MONSTERS` till the next frame. By the frame, not the
+    /// tick: requests are handled every frame, several to a tick.
+    placing: (Duration, usize),
     /// Kills that win its match; `None`: it never ends (practice, quick join).
     goal: Option<u32>,
     /// Each team's kills (`TEAMS` order), in teams.
@@ -933,9 +934,10 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             let open = places.into_iter().map(|k| at + side * k.x as f32 + back * k.y as f32).filter(|spot| {
                 map.walkable_at(*spot) && map.line_walkable(at, *spot) && there.iter().all(|other| other.distance(*spot) >= ZOMBIE_SPACING)
             });
-            // No more than a room holds, counting those asked for earlier this tick.
-            let standing = ctx.zombies.iter().filter(|(_, r, _)| r.key == key).count();
-            let now = ctx.now();
+            // No more than a room holds, counting those asked for earlier this frame (not the
+            // dead, lying a moment before they're gone).
+            let standing = ctx.zombies.iter().filter(|(_, r, dead)| r.key == key && !dead).count();
+            let now = ctx.time.elapsed();
             let room = lobby.rooms.get_mut(&key).expect("in it");
             if room.placing.0 != now {
                 room.placing = (now, 0);
@@ -1159,7 +1161,7 @@ fn create(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, leade
         members: Vec::new(),
         things,
         dummies: Vec::new(),
-        placing: (0, 0),
+        placing: (Duration::ZERO, 0),
         goal: None,
         team_kills: [0; 2],
         winner: None,
@@ -1228,7 +1230,7 @@ fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
     let (pos, class) = ctx.fighter_of(lobby.fighter(link)).ok_or("You're not in the arena")?;
     if ctx.fallen(lobby.fighter(link)) {
-        return Err("You can't trade while you're down");
+        return Err("You can't trade while you're out of the fight");
     }
     if pos.distance(shop) > SHOP_RADIUS + 0.5 {
         return Err("Walk up to the merchant to trade");

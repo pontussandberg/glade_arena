@@ -301,13 +301,11 @@ pub(super) fn think(
                     fired = true;
                     deeds.0.push(Deed::Mend { room: *room, at: pos.0, radius: *radius, amount: *amount });
                 }
+                // A ring goes out every way, so it's held till there's prey it could reach and see
+                // (a fan is thrown at its prey already).
+                Trick::Ring { .. } if !(sees && def.attack.kind.shot().is_some_and(|shot| dist <= shot.edge_reach())) => {}
                 Trick::Ring { count, .. } | Trick::Fan { count, .. } => {
                     let Some(shot) = def.attack.kind.shot().filter(|_| *count > 0) else { continue };
-                    // A ring goes out every way, so it's held till there's prey it could reach and
-                    // see (a fan is thrown at its prey already).
-                    if matches!(trick, Trick::Ring { .. }) && !(sees && dist <= shot.edge_reach()) {
-                        continue;
-                    }
                     fired = true;
                     let (from, step) = match trick {
                         Trick::Fan { spread, .. } => (to.to_angle() - spread / 2.0, spread / count.saturating_sub(1).max(1) as f32),
