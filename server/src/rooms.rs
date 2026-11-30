@@ -1179,7 +1179,7 @@ fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
     let (pos, class) = ctx.fighter_of(lobby.fighter(link)).ok_or("You're not in the arena")?;
     if ctx.fallen(lobby.fighter(link)) {
-        return Err("You can't trade while you're down");
+        return Err("You can't trade while you're out of the fight");
     }
     if pos.distance(shop) > SHOP_RADIUS + 0.5 {
         return Err("Walk up to the merchant to trade");
