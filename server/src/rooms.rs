@@ -484,9 +484,8 @@ impl Lobby {
         }
     }
 
-    /// `killer` killed a zombie in room `key`: counted if they're a member. How many they had
-    /// killed before it.
-    pub(crate) fn count_zombie_kill(&mut self, key: RoomKey, killer: PeerId) -> Option<u32> {
+    /// `killer` killed a zombie in room `key`: counted if they're a member (`None` if not).
+    pub(crate) fn count_zombie_kill(&mut self, key: RoomKey, killer: PeerId) -> Option<()> {
         let room = self.rooms.get_mut(&key)?;
         let link = room.members.iter().copied().find(|link| self.guests.get(link).is_some_and(|g| g.peer == killer))?;
         let pvp = !room.mode.pve();
@@ -501,7 +500,7 @@ impl Lobby {
         if pvp {
             guest.satchel.gold += arena_shared::items::PVP_ZOMBIE_GOLD;
         }
-        Some(guest.zombie_kills - 1)
+        Some(())
     }
 
     /// `killer` killed `victim` in room `key`, at `now`: it counts toward the match if both are
