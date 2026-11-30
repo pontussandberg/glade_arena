@@ -482,8 +482,8 @@ const INTERACT_AIM: f32 = 0.9;
 /// The merchant is at hand while we're by them and aiming their way; then the hint under the
 /// crosshair shows, and F opens the shop (or shuts it). The cursor follows the frame
 /// (`frames::sync_cursor`). The press is spent, or it would also ready us up (`ready_up`, ordered
-/// after this). Walking off shuts the shop; so do a click on the field (`frames::sync_cursor`) and
-/// ESC (`frames::route_keys`).
+/// after this). Walking off or going down shuts the shop; so do a click on the field
+/// (`frames::sync_cursor`) and ESC (`frames::route_keys`).
 #[allow(clippy::too_many_arguments)]
 fn open_shop(
     room: Res<CurrentRoom>,
@@ -492,10 +492,12 @@ fn open_shop(
     mode: Res<crate::camera::CameraMode>,
     mut open: ResMut<OpenFrame>,
     hint: Single<&mut Node, With<InteractHint>>,
-    me: Query<&Pos, (With<Me>, With<PlayerId>)>,
+    me: Query<(&Pos, Option<&Health>), (With<Me>, With<PlayerId>)>,
     merchant: Query<&Pos, With<Shopkeeper>>,
 ) {
-    let both = if room.shopping() { me.single().ok().zip(merchant.iter().next()) } else { None };
+    // One that's down or dead can't trade (the server turns it away), so the merchant isn't at hand.
+    let me = me.single().ok().filter(|(_, health)| health.is_none_or(|health| health.alive())).map(|(pos, _)| pos);
+    let both = if room.shopping() { me.zip(merchant.iter().next()) } else { None };
     let (near, facing) = both.map_or((false, false), |(me, merchant)| {
         (me.distance(merchant.0) <= SHOP_RADIUS, (merchant.0 - me.0).normalize_or_zero().dot(mode.forward()) >= INTERACT_AIM)
     });
