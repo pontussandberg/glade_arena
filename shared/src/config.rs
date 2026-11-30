@@ -14,7 +14,7 @@ pub const SERVER_PORT: u16 = 5888;
 pub const GAME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Includes the class file's hash: clients built with different class numbers can't connect.
-pub const PROTOCOL_ID: u64 = 0xA4E7_0010 ^ crate::classes::classes_hash();
+pub const PROTOCOL_ID: u64 = 0xA4E7_0011 ^ crate::classes::classes_hash();
 /// Netcode key shared by server and client. Fine for local dev; real auth will have the
 /// account service mint connect tokens instead (see README).
 pub const DEV_PRIVATE_KEY: [u8; 32] = [0; 32];
@@ -109,6 +109,16 @@ pub const ROLL_TICKS: u32 = 3 * TICK_HZ as u32 / 8;
 pub const ROLL_COST: f32 = 0.25;
 /// How long after a roll is over before the next may start.
 pub const ROLL_LOCKOUT_TICKS: u32 = TICK_HZ as u32 / 4;
+// Hops (`sim::move_player`): speed above a walk (a roll's burst, a sprint's) is the ground's to
+// rub off, unless the fighter is off it again at once. Jumping costs no stamina.
+/// Taking off, how much of its speed above its walking pace a fighter keeps (a share of that
+/// extra), each jump; and the most it takes off with, as a multiple of its walking pace, which
+/// the air's steering can't take it past either.
+pub const HOP_KEEP: f32 = 0.95;
+pub const HOP_MOST_SPEED: f32 = 2.0;
+/// For how long after it comes down (or out of a roll) the ground leaves a fighter the speed it
+/// has above a walk: a jump within that keeps it, and after it the ground rubs it off.
+pub const HOP_WINDOW_TICKS: u32 = 4;
 /// How far below a walker's feet the ground may fall away in a tick and still be walked down
 /// (a slope); farther is a ledge, stepped off into the air.
 pub const STEP_DOWN: f32 = 0.4;

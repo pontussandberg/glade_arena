@@ -7,7 +7,7 @@ use lightyear::prelude::PeerId;
 
 use crate::classes::{AbilityKind, ClassId};
 use crate::map::{Map, STEP_UP};
-use crate::config::{AIR_ACCEL, AIR_CONTROL_SPEED, GRAVITY, GROUND_ACCEL, GROUND_FRICTION, JUMP_HEIGHT, RISE_GRAVITY, ROLL_SPEED, SPRINT_SPEED, STEP_DOWN, STOP_SPEED};
+use crate::config::{AIR_ACCEL, AIR_CONTROL_SPEED, GRAVITY, GROUND_ACCEL, GROUND_FRICTION, HOP_KEEP, HOP_MOST_SPEED, HOP_WINDOW_TICKS, JUMP_HEIGHT, RISE_GRAVITY, ROLL_SPEED, SPRINT_SPEED, STEP_DOWN, STOP_SPEED};
 use crate::protocol::{AttackState, Chilled, Dashing, Hasted, LastSwing, Motion, PlayerInput, Roll, Rolling, Stamina, Waygate};
 
 /// Advance a player one tick on `map`: straight the way its keys walk it, or else toward the
@@ -85,6 +85,17 @@ pub fn move_player(
 /// goes off it falls from; and no jumping meanwhile. Over, it leaves the fighter going that
 /// fast that way (`motion`), for the ground to slow as it does anything faster than a walk.
 /// Held in place or dashing off, a roll under way is over there and then.
+///
+/// Hops: speed above its walking pace (a roll's burst, a sprint's, a dash's) is the ground's to
+/// rub off, but not for the first few ticks after it comes down or out of a roll
+/// (`HOP_WINDOW_TICKS`, `Motion::landed_at`), and a jump takes it along: all of its walking
+/// pace and most of what it had over it (`HOP_KEEP`, each jump), never more than a hop goes
+/// (`HOP_MOST_SPEED` times its pace). So with Space held (jumping the tick it lands) a burst
+/// lasts hop after hop, a little less each time; let go, it's back to a walk a few steps after
+/// it lands. The air's steering turns a hopper, and may speed one up, but not past that most.
+/// The pace all that is measured by is its walk's as slowed or hasted now, on the ground it
+/// takes off from: chilled, or taking off out of a marsh or water, a hopper keeps that much
+/// less.
 #[allow(clippy::too_many_arguments)]
 pub fn move_player_boosted(
     map: &Map,
@@ -106,6 +117,8 @@ pub fn move_player_boosted(
     let feet = motion.height;
     // Still going up, it's in the air, whatever it brushed the top of on the way.
     let grounded = feet <= map.floor_at(pos, feet) + 1e-3 && motion.rise <= 0.0;
+    // A roll: held or dashing off, one under way is over; else its key starts one, from the
+    // ground, if the last is a while over and the stamina pays for it.
     if held || dashing.0.is_some() {
         if rolling.at(tick).is_some() {
             rolling.0 = None;
@@ -149,8 +162,13 @@ pub fn move_player_boosted(
         next = dash.step(map, pos, pace * speed, clear);
         motion.along = (next - pos) / TICK_DT;
     } else if let Some(roll) = roll {
+        // Thrown the way it rolls at its pace, its keys having no say, stepped as a walk is.
         let ground = if grounded { map.speed_factor_at(pos) } else { 1.0 };
         (next, motion.along) = slide(map, pos, roll.dir * class.def().move_speed * ROLL_SPEED * speed * ground, clear);
+        // Coming out of it, it's as one just come down: its burst is its to hop with.
+        if rolling.at(tick + 1).is_none() {
+            motion.landed_at = Some(tick);
+        }
     } else if attack.winding_up().is_some() {
         motion.along = Vec2::ZERO;
     } else if input.walk != Vec2::ZERO || (motion.along != Vec2::ZERO && input.move_to.is_none()) {
@@ -158,8 +176,13 @@ pub fn move_player_boosted(
         let ground = if grounded { map.speed_factor_at(pos) } else { 1.0 };
         let wish_speed = class.def().move_speed * speed * boost * ground * sprint;
         let wish = input.walk.normalize_or_zero();
+        // Its walking pace here and now: what speed over it is a hop's to keep, or the ground's
+        // to rub off. (A shot winding up slows its legs, not what it carries.)
+        let pace = class.def().move_speed * speed * boost.max(1.0) * ground;
         let mut v = motion.along;
-        if grounded && !jumps {
+        // Just down and still faster than it walks: the ground leaves it that a few ticks.
+        let carried = v.length() > pace && motion.landed_at.is_some_and(|at| tick.wrapping_sub(at) <= HOP_WINDOW_TICKS);
+        if grounded && !jumps && !carried {
             let going = v.length();
             if going > 0.0 {
                 let drop = going.max(STOP_SPEED) * GROUND_FRICTION * TICK_DT;
@@ -173,7 +196,19 @@ pub fn move_player_boosted(
             // key held sideways through a run of jumps turns it less the faster it already
             // goes (and not at all past walking speed: only the air steers it then), instead
             // of a shove each jump that adds up to a sidestep.
+            let before = v.length();
             v += if jumps { push * within(v, push, v.length().max(wish_speed)) } else { push };
+            // In the air the keys turn it whatever its speed, and add to it only up to the most
+            // a hop goes.
+            if !grounded {
+                v = v.clamp_length_max(before.max(pace * HOP_MOST_SPEED));
+            }
+        }
+        // Taking off, it takes its walking pace and most of what it had over it, up to the most
+        // a hop goes.
+        let going = v.length();
+        if jumps && going > pace {
+            v *= (pace + (going - pace) * HOP_KEEP).min(pace * HOP_MOST_SPEED) / going;
         }
         (next, motion.along) = slide(map, pos, v, clear);
     } else if let Some(target) = input.move_to {
@@ -202,6 +237,9 @@ pub fn move_player_boosted(
         // Down onto what's under it; going up past the top of something low it's stepping over
         // (a chasm's lip, a crate's edge), up onto it and on up.
         if motion.height <= under {
+            if motion.rise <= 0.0 {
+                motion.landed_at = Some(tick);
+            }
             motion.height = under;
             motion.rise = motion.rise.max(0.0);
         }

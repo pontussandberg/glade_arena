@@ -748,13 +748,17 @@ pub struct Motion {
     pub along: Vec2,
     pub rise: f32,
     pub height: f32,
+    /// The tick it last came down onto the ground out of the air, or out of a roll (`None`:
+    /// never): for a short while after, the ground leaves it the speed it has above a walk
+    /// (`HOP_WINDOW_TICKS`).
+    pub landed_at: Option<u32>,
 }
 
 impl Motion {
     /// Still, its feet `height` high, and there through this tick's fall (`sim::move_player`):
     /// held on the face of what it climbs, or put down somewhere.
     pub fn held(height: f32) -> Motion {
-        Motion { along: Vec2::ZERO, rise: crate::config::RISE_GRAVITY * crate::config::TICK_DT, height }
+        Motion { along: Vec2::ZERO, rise: crate::config::RISE_GRAVITY * crate::config::TICK_DT, height, landed_at: None }
     }
 }
 
@@ -861,7 +865,7 @@ fn lerp_motion(start: Motion, end: Motion, t: f32) -> Motion {
     if (start.height - end.height).abs() > crate::config::JUMP {
         return start;
     }
-    Motion { along: start.along.lerp(end.along, t), rise: start.rise + (end.rise - start.rise) * t, height: start.height + (end.height - start.height) * t }
+    Motion { along: start.along.lerp(end.along, t), rise: start.rise + (end.rise - start.rise) * t, height: start.height + (end.height - start.height) * t, landed_at: start.landed_at }
 }
 
 impl Projectile {

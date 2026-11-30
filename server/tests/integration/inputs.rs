@@ -299,10 +299,11 @@ fn sprinting_covers_more_ground_than_walking_until_the_bar_is_empty() {
 }
 
 /// A roll's key, as the client sends it (to the left of where we aim): the server throws us
-/// about the roll's length that way, not along the aim, for a roll's worth of our stamina.
+/// the roll's length that way and a short slide on (the moment its burst is ours to hop with,
+/// then the ground's to slow), not along the aim, for a roll's worth of our stamina.
 #[test]
 fn a_roll_throws_us_its_length_to_the_left_and_spends_stamina() {
-    use arena_shared::config::{ROLL_COST, ROLL_SPEED, ROLL_TICKS, TICK_DT};
+    use arena_shared::config::{HOP_WINDOW_TICKS, ROLL_COST, ROLL_SPEED, ROLL_TICKS, TICK_DT};
     let mut p = Pair::new(5921);
     p.until(Duration::from_secs(5), "our player is spawned", |p| client_view(&mut p.client, CLIENT).is_some_and(|v| v.2));
     let start = p.server_pos();
@@ -310,7 +311,9 @@ fn a_roll_throws_us_its_length_to_the_left_and_spends_stamina() {
     // Aiming so that way is our left.
     let aim = Vec2::new(left.y, -left.x);
     assert!(Vec2::new(-aim.y, aim.x).abs_diff_eq(left, 1e-6));
-    let length = class_id(CLASS).def().move_speed * map().speed_factor_at(start) * ROLL_SPEED * ROLL_TICKS as f32 * TICK_DT;
+    let burst = class_id(CLASS).def().move_speed * map().speed_factor_at(start) * ROLL_SPEED;
+    let length = burst * ROLL_TICKS as f32 * TICK_DT;
+    let carried = burst * HOP_WINDOW_TICKS as f32 * TICK_DT;
     p.input(PlayerInput { aim, roll: left, ..default() });
     p.until(Duration::from_secs(1), "the roll starts", |p| player::<Rolling>(&mut p.server, CLIENT).is_some_and(|rolling| rolling.0.is_some()));
     let stamina = player::<Stamina>(&mut p.server, CLIENT).expect("our fighter's stamina");
@@ -318,8 +321,8 @@ fn a_roll_throws_us_its_length_to_the_left_and_spends_stamina() {
     // The roll, and the short slide it leaves us in.
     p.run(Duration::from_secs(1), SMOOTH);
     let moved = p.server_pos() - start;
-    println!("rolled {moved} from {start}: {:.2} m to the left, the roll {length:.2} m long", moved.dot(left));
-    assert!(moved.dot(left) >= length - 0.01 && moved.dot(left) < length * 1.25, "rolled {} m to the left, the roll {length} m long", moved.dot(left));
+    println!("rolled {moved} from {start}: {:.2} m to the left, the roll {length:.2} m long and {carried:.2} m carried on", moved.dot(left));
+    assert!(moved.dot(left) >= length + carried - 0.01 && moved.dot(left) < (length + carried) * 1.15, "rolled {} m to the left, the roll {length} m long and {carried} m carried on", moved.dot(left));
     assert!(moved.dot(aim).abs() < 0.05, "rolled {} m along the aim", moved.dot(aim));
     // The one press was the one roll.
     let rolled = player::<Rolling>(&mut p.server, CLIENT).and_then(|rolling| rolling.0).map(|roll| roll.started_at);

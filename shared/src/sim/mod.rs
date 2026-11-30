@@ -765,7 +765,7 @@ mod tests {
 
     #[test]
     fn a_roll_throws_it_its_length_for_its_cost_and_leaves_it_going_that_fast() {
-        use crate::config::{ROLL_COST, ROLL_SPEED, ROLL_TICKS, STAMINA_REST_TICKS};
+        use crate::config::{HOP_WINDOW_TICKS, ROLL_COST, ROLL_SPEED, ROLL_TICKS, STAMINA_REST_TICKS};
         let (class, from) = (fighter(), spawns()[0]);
         let burst = class.def().move_speed * ROLL_SPEED;
         let way = open_way(from, 8.0);
@@ -782,8 +782,10 @@ mod tests {
             assert!((at(press).2.left - (1.0 - ROLL_COST)).abs() < 1e-6, "{} left after a roll", at(press).2.left);
             assert!((press..last + STAMINA_REST_TICKS).all(|tick| at(tick).2.left == at(press).2.left), "filling before it had rested from the roll");
             assert!(at(last + STAMINA_REST_TICKS).2.left > at(press).2.left, "not filling once rested");
-            // Over, it's still going that fast, and the ground slows it to a stop.
-            let after = at(last + 1).1.along;
+            // Over, it's still going that fast for the moment a jump could take it along, and
+            // then the ground slows it to a stop.
+            assert!((last + 1..=last + HOP_WINDOW_TICKS).all(|tick| at(tick).1.along.abs_diff_eq(way * burst, 1e-4)), "the ground took its burst at once");
+            let after = at(last + HOP_WINDOW_TICKS + 1).1.along;
             assert!(after.dot(way) > 0.0 && after.length() < burst, "the ground didn't slow it: {after}");
             assert_eq!(run.last().unwrap().1.along, Vec2::ZERO, "never came to rest");
         }
@@ -877,6 +879,109 @@ mod tests {
         // Lost, not held back: the next starts as the roll is over, and goes off in its own time.
         assert_eq!(attack(over).swing.map(|swing| swing.started_at), Some(over), "no attack once the roll is over");
         assert_eq!(attack(over + windup).released_at, Some(over + windup));
+    }
+
+    /// The ticks of `run` (`sprint_ticks`, from tick 1) on which it left the ground in a jump.
+    fn takeoffs(run: &[(Vec2, Motion, Stamina, AttackState, Rolling)]) -> Vec<u32> {
+        (2..=run.len() as u32).filter(|&tick| run[tick as usize - 1].1.rise > 0.0 && run[tick as usize - 2].1.rise <= 0.0).collect()
+    }
+
+    #[test]
+    fn a_rolls_burst_is_kept_from_hop_to_hop_with_space_held_and_lost_on_the_ground() {
+        use crate::config::{HOP_KEEP, HOP_MOST_SPEED, HOP_WINDOW_TICKS, ROLL_SPEED, ROLL_TICKS};
+        let (class, from) = (fighter(), spawns()[0]);
+        let top = class.def().move_speed;
+        let burst = top * ROLL_SPEED;
+        let way = open_way(from, 48.0);
+        let speed = |run: &[(Vec2, Motion, Stamina, AttackState, Rolling)], tick: u32| run[tick as usize - 1].1.along.length();
+        // A roll along the way it walks, Space held from then on: off the ground the tick the
+        // roll is over, and again each time it lands.
+        let ticks = 5 * TICK_HZ as u32;
+        let hopped = sprint_ticks(class, from, ticks, |tick| PlayerInput { walk: way, roll: if tick == 2 { way } else { Vec2::ZERO }, jump_held: tick >= 2, ..default() });
+        let hops = takeoffs(&hopped);
+        assert_eq!(hops[0], 2 + ROLL_TICKS, "not off the ground as the roll ended: {hops:?}");
+        assert!(hops.len() >= 4, "only {} hops in five seconds", hops.len());
+        // Each takeoff costs a little of what it has over a walk, and nothing else does.
+        let kept = top + (burst - top) * HOP_KEEP.powi(hops.len() as i32);
+        assert!((speed(&hopped, ticks) - kept).abs() < 1e-3, "going {} m/s after {} hops, not {kept}", speed(&hopped, ticks), hops.len());
+        assert!(speed(&hopped, ticks) > top + (burst - top) * 0.7, "most of the burst gone in {} hops", hops.len());
+        assert!(hopped.iter().all(|(_, motion, ..)| motion.along.length() <= top * HOP_MOST_SPEED.max(ROLL_SPEED) + 1e-3), "faster than a hop goes");
+        assert_eq!(hopped.last().unwrap().2.left, 1.0, "hopping kept the stamina from filling, or spent it");
+        // The same roll, walking on without Space: a walk again within a few steps.
+        let walked = sprint_ticks(class, from, ticks, |tick| PlayerInput { walk: way, roll: if tick == 2 { way } else { Vec2::ZERO }, ..default() });
+        let settled = 2 + ROLL_TICKS + HOP_WINDOW_TICKS + TICK_HZ as u32 / 4;
+        assert!((speed(&walked, settled) - top).abs() < top * 0.02, "going {} of {top} m/s a moment after the roll", speed(&walked, settled));
+        // Space let go mid-chain: the hop it's in is the last, and it's back to a walk a few
+        // steps after it lands.
+        let let_go = hops[1] + 3;
+        let dropped = sprint_ticks(class, from, ticks, |tick| PlayerInput { walk: way, roll: if tick == 2 { way } else { Vec2::ZERO }, jump_held: (2..let_go).contains(&tick), ..default() });
+        assert_eq!(takeoffs(&dropped), hops[..2], "jumped on without Space");
+        let landed = (let_go..ticks).find(|&tick| dropped[tick as usize - 1].1.height == 0.0).expect("never came down");
+        assert!(speed(&dropped, landed) > top * 1.5, "lost its speed in the air: {}", speed(&dropped, landed));
+        let settled = landed + HOP_WINDOW_TICKS + TICK_HZ as u32 / 4;
+        assert!((speed(&dropped, settled) - top).abs() < top * 0.02, "going {} of {top} m/s a moment after landing", speed(&dropped, settled));
+    }
+
+    #[test]
+    fn walking_then_hopping_gains_nothing_and_a_sprints_speed_hops_on_without_stamina() {
+        use crate::config::{HOP_KEEP, SPRINT_SPEED};
+        let (class, from) = (fighter(), spawns()[0]);
+        let top = class.def().move_speed;
+        let way = open_way(from, 30.0);
+        let ticks = 4 * TICK_HZ as u32;
+        // Walking with Space held: hop after hop at a walk, no faster and no slower.
+        let run = sprint_ticks(class, from, ticks, |tick| PlayerInput { walk: way, jump_held: tick > TICK_HZ as u32, ..default() });
+        assert!(takeoffs(&run).len() >= 3, "held for three seconds, jumped {} times", takeoffs(&run).len());
+        assert!(run.iter().all(|(_, motion, ..)| motion.along.length() <= top + 1e-3), "hopping sped a walk up");
+        assert!((run.last().unwrap().1.along.length() - top).abs() < 1e-3, "hopping slowed a walk down");
+        // Sprinting, then Space: the sprint's speed goes on from hop to hop, less a little each
+        // takeoff, while the stamina (never sprinting on the ground again) fills back up.
+        let run = sprint_ticks(class, from, ticks, |tick| PlayerInput { walk: way, sprint: true, jump_held: tick > TICK_HZ as u32, ..default() });
+        let hops = takeoffs(&run);
+        let kept = top + top * (SPRINT_SPEED - 1.0) * HOP_KEEP.powi(hops.len() as i32);
+        assert!(hops.len() >= 3 && (run.last().unwrap().1.along.length() - kept).abs() < top * 0.01, "going {} m/s after {} hops, not {kept}", run.last().unwrap().1.along.length(), hops.len());
+        assert!(run.last().unwrap().2.left > run[TICK_HZ as usize].2.left, "hopping spent stamina");
+    }
+
+    #[test]
+    fn a_hop_never_goes_past_its_most_however_fast_it_came_or_the_air_is_steered() {
+        use crate::config::HOP_MOST_SPEED;
+        let (class, from) = (fighter(), spawns()[0]);
+        let top = class.def().move_speed;
+        let most = top * HOP_MOST_SPEED;
+        let way = open_way(from, 40.0);
+        let side = way.perp();
+        // Thrown along at `going`, Space held, the keys steering it `walk` (by how it's going):
+        // how it's going, tick by tick.
+        let run = |going: f32, chilled: &Chilled, walk: &dyn Fn(Vec2) -> Vec2| {
+            let (mut pos, mut motion) = (from, Motion { along: way * going, height: map().height_at(from), ..default() });
+            (1..=3 * TICK_HZ as u32)
+                .map(|tick| {
+                    let input = PlayerInput { walk: walk(motion.along), jump_held: true, ..default() };
+                    pos = move_player(map(), pos, &input, class, &AttackState::default(), &mut Dashing::default(), &mut motion, (&mut default(), &mut default()), chilled, &default(), tick);
+                    motion.along
+                })
+                .collect::<Vec<Vec2>>()
+        };
+        // Faster than a hop goes: taking off it's down to the most at once.
+        let thrown = run(most * 1.5, &default(), &|_| Vec2::ZERO);
+        assert!(thrown.iter().all(|v| v.length() <= most + 1e-3), "a hop at {} of {most} m/s", thrown[0].length());
+        assert!((thrown[0].length() - most).abs() < 1e-3, "taking off too fast left it {} of {most} m/s", thrown[0].length());
+        // The key always square across the way it's going (a strafe's best), which adds to its
+        // speed every tick in the air: it gains back what the takeoff cost it, up to the most,
+        // and from there only turns.
+        let strafed = run(most, &default(), &|going| going.perp());
+        let fastest = strafed.iter().map(|v| v.length()).fold(0.0, f32::max);
+        assert!(strafed[0].length() < most - 0.1, "the takeoff cost it nothing: the test has no gain to look for");
+        assert!((fastest - most).abs() < 1e-3, "strafed up to {fastest} of {most} m/s");
+        let aloft = TICK_HZ as usize / 2;
+        assert!((strafed[aloft].length() - most).abs() < 1e-3 && strafed[aloft].dot(side).abs() > 1.0, "at its most it no longer turns: {}", strafed[aloft]);
+        // Slowed, a hop goes that much less far: its next takeoff brings it down to it.
+        let slow = Chill { slow: 0.4, slow_ticks: 10 * TICK_HZ as u32, ..default() };
+        let mut chilled = Chilled::default();
+        chilled.apply(slow, 0);
+        let slowed = run(most, &chilled, &|_| Vec2::ZERO);
+        assert!((slowed[0].length() - most * chilled.speed_factor(1)).abs() < 1e-3 && chilled.speed_factor(1) < 1.0, "slowed, it took off at {} of {most} m/s", slowed[0].length());
     }
 
     #[test]
@@ -1052,17 +1157,24 @@ mod tests {
 
     #[test]
     fn a_key_held_sideways_through_a_run_of_jumps_hardly_turns_a_fast_run() {
+        use crate::config::HOP_KEEP;
         let from = spawns()[0];
         let way = open_way(from, 25.0);
-        let (side, going) = (way.perp(), 10.0);
-        let (mut pos, mut motion) = (from, Motion { along: way * going, height: map().height_at(from), ..default() });
+        // A fast run, as fast as a hop may be.
+        let top = fighter().def().move_speed;
+        let (side, going) = (way.perp(), top * 1.8);
+        let (mut pos, mut motion, mut takeoffs) = (from, Motion { along: way * going, height: map().height_at(from), ..default() }, 0);
         for tick in 1..=2 * TICK_HZ as u32 {
             let input = PlayerInput { walk: side, jump_held: true, ..default() };
+            let rising = motion.rise > 0.0;
             pos = move_player(map(), pos, &input, fighter(), &AttackState::default(), &mut Dashing::default(), &mut motion, (&mut default(), &mut default()), &default(), &default(), tick);
+            takeoffs += i32::from(motion.rise > 0.0 && !rising);
         }
         let (across, on) = (motion.along.dot(side), motion.along.dot(way));
         assert!(across <= crate::config::AIR_CONTROL_SPEED + 1e-3, "turned aside {across} m/s by the key alone");
-        assert!(on > going - 0.5, "lost its run ({on} m/s)");
+        // Its run is what its hops leave of it (`HOP_KEEP`), no less for the key.
+        let kept = top + (going - top) * HOP_KEEP.powi(takeoffs);
+        assert!(takeoffs >= 2 && on > kept - 0.1, "lost its run ({on} m/s of the {kept} its {takeoffs} hops leave it)");
     }
 
     /// Coming at a terrace's face at a slant, sliding along it, or round its corner, no part of
