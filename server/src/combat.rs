@@ -373,12 +373,14 @@ pub(crate) struct Shoved {
 pub(crate) const KNOCKBACK: f32 = 0.55;
 const SHOVE_SPEED: f32 = 7.0;
 
-/// The knocked back slide, a step a tick, until it's gone its way or meets a wall.
-pub(super) fn shove(mut commands: Commands, lobby: Res<Lobby>, mut shoved: Query<(Entity, &mut Pos, &InRoom, &mut Shoved)>) {
-    for (entity, mut pos, room, mut shove) in &mut shoved {
+/// The knocked back slide, a step a tick, until it's gone its way or meets a wall: each step
+/// one it could walk from as high as its feet are (`Map::line_walkable_at`), so it slides
+/// wading and up on a roof as on open ground, and off a roof's edge, to fall from there.
+pub(super) fn shove(mut commands: Commands, lobby: Res<Lobby>, mut shoved: Query<(Entity, &mut Pos, &Motion, &InRoom, &mut Shoved)>) {
+    for (entity, mut pos, motion, room, mut shove) in &mut shoved {
         let step = shove.left.min(SHOVE_SPEED * TICK_DT);
         let next = pos.0 + shove.dir * step;
-        if lobby.map(room).line_walkable(pos.0, next) {
+        if lobby.map(room).line_walkable_at(pos.0, next, motion.height) {
             pos.0 = next;
             shove.left -= step;
         } else {

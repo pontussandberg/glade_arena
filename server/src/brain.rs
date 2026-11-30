@@ -369,10 +369,18 @@ pub(super) fn think(
                 if now >= mob.retreat.0 {
                     mob.retreat = (now + RETREAT_TICKS, now + RETREAT_EVERY_TICKS);
                 }
-                // Too close: back off, sideways along a wall if it must.
+                // Too close: back off, sideways along a wall if it must: a way it could walk a
+                // good few steps along from where it stands, wading too (walked as a direction,
+                // which the sim wades; a walk to a point is routed over dry ground only). Up on
+                // something, it stands where it is.
                 let away = (-to).normalize_or_zero();
-                let back = [away, away.perp(), -away.perp()].into_iter().map(|d| pos.0 + d * 3.0).find(|p| map.walkable_at(*p) && map.line_walkable(pos.0, *p));
-                input.move_to = back;
+                let afoot = map.on_foot(pos.0, motion.height);
+                let back = [away, away.perp(), -away.perp()].into_iter().find(|d| {
+                    let spot = pos.0 + *d * 3.0;
+                    afoot && map.routable(Map::tile_of(spot)) && map.line_walkable_at(pos.0, spot, motion.height)
+                });
+                input.move_to = None;
+                input.walk = back.unwrap_or_default();
                 if back.is_none() && sees {
                     input.aim = to;
                     input.fire = true;
@@ -485,14 +493,16 @@ pub(super) fn think(
                 Trick::Blink { within, distance, leaves, .. } if dist < *within && climb.is_none() => {
                     // As far away from its prey as there's open ground for: straight away first,
                     // then turning further round, the whole way if it must, then a shorter hop.
-                    // Never through a wall, nor into somewhere it can't be got at.
+                    // Never through a wall, nor into somewhere it can't be got at: onto open
+                    // ground, along a line it could walk from as high as its feet are (out of
+                    // water it wades in, down off what it stands on).
                     let away = (-to).normalize_or(Vec2::X);
                     let turns = (0..12).map(|n| (n as f32 / 2.0).ceil() * if n % 2 == 0 { 1.0 } else { -1.0 } * TAU / 12.0);
                     let spot = [*distance, *distance * 0.6]
                         .into_iter()
                         .flat_map(|reach| turns.clone().map(move |turn| (reach, turn)))
                         .map(|(reach, turn)| pos.0 + away.rotate(Vec2::from_angle(turn)) * reach)
-                        .find(|spot| map.walkable_at(*spot) && map.line_walkable(pos.0, *spot) && spot.distance(target) > *within);
+                        .find(|spot| map.walkable_at(*spot) && map.line_walkable_at(pos.0, *spot, motion.height) && spot.distance(target) > *within);
                     if let Some(to) = spot {
                         (fired, used) = (true, true);
                         input.move_to = None;
@@ -599,14 +609,15 @@ const ELBOW_ROOM: f32 = 0.85;
 const NUDGE: f32 = 0.06;
 
 /// Monsters don't stand in each other: crowding ones are nudged apart (where the ground lets
-/// them), so a pack spreads round its prey instead of piling into one body.
-pub(super) fn spread_out(lobby: Res<Lobby>, mut mobs: Query<(&mut Pos, &InRoom, &ClassId, &Dashing), (With<Mob>, InPlay)>) {
+/// them walk from as high as their feet are: wading and up on a roof too), so a pack spreads
+/// round its prey instead of piling into one body.
+pub(super) fn spread_out(lobby: Res<Lobby>, mut mobs: Query<(&mut Pos, &Motion, &InRoom, &ClassId, &Dashing), (With<Mob>, InPlay)>) {
     // By room: each is only ever crowded by those in its own.
     let mut by_room: HashMap<RoomKey, Vec<(usize, Vec2, f32)>> = HashMap::new();
-    for (i, (pos, room, class, _)) in mobs.iter().enumerate() {
+    for (i, (pos, _, room, class, _)) in mobs.iter().enumerate() {
         by_room.entry(room.key).or_default().push((i, pos.0, class.def().size()));
     }
-    for (i, (mut pos, room, class, dashing)) in mobs.iter_mut().enumerate() {
+    for (i, (mut pos, motion, room, class, dashing)) in mobs.iter_mut().enumerate() {
         if dashing.0.is_some() {
             continue;
         }
@@ -628,7 +639,7 @@ pub(super) fn spread_out(lobby: Res<Lobby>, mut mobs: Query<(&mut Pos, &InRoom, 
         let push = push.clamp_length_max(NUDGE);
         if push != Vec2::ZERO {
             let next = pos.0 + push;
-            if lobby.map(room).line_walkable(pos.0, next) {
+            if lobby.map(room).line_walkable_at(pos.0, next, motion.height) {
                 pos.0 = next;
             }
         }
@@ -642,7 +653,7 @@ const GIVE_RATE: f32 = 0.08;
 
 /// Heroes and monsters don't stand inside each other: a hero (a player's fighter, a replay bot)
 /// overlapping anyone -- or anyone overlapping a hero -- gives way, a step a tick, where the
-/// ground lets it. Soft, not solid: half their hit widths between centers, slow enough that a
+/// ground lets it walk from as high as its feet are (wading and up on a roof too). Soft, not solid: half their hit widths between centers, slow enough that a
 /// dash or a shove still drives through, and one jumped clear over another passes freely.
 /// Monsters among themselves keep their own elbow room (`spread_out`); dummies, decoys and the
 /// shopkeeper stand where they're put.
@@ -681,7 +692,7 @@ pub(super) fn press_apart(
         let push = push.clamp_length_max(GIVE_RATE);
         if push != Vec2::ZERO {
             let next = pos.0 + push;
-            if lobby.map(room).line_walkable(pos.0, next) {
+            if lobby.map(room).line_walkable_at(pos.0, next, motion.height) {
                 pos.0 = next;
             }
         }

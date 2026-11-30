@@ -1240,3 +1240,86 @@ fn no_trading_from_where_we_stood_on_the_last_map() {
     p.ask(RoomRequest::Buy(Item::EchoStone));
     p.until(Duration::from_secs(3), "given the echo stone", |p| p.satchel().is_some_and(|s| s.level(Item::EchoStone) == 1));
 }
+
+/// Monsters standing in waded water are moved as on open ground: two put on one spot in it are
+/// nudged apart, and a javelin's hit knocks one back, neither out of the water.
+#[test]
+fn monsters_in_waded_water_spread_out_and_are_knocked_back() {
+    use arena_shared::map::{Map, Tile};
+    let map = MapId::Crossing.map();
+    assert!(map.wades, "the Crossing's water isn't waded");
+    // Water with water all round it (whoever is moved a little there is still in it), and a
+    // spot a throw away to hit it from, as deep in the water (a level throw from the bank
+    // would fly over one standing down in it), nothing between.
+    let water = |t: IVec2| map.get(t) == Tile::Water && map.routable(t);
+    let ways = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y];
+    let (pool, me, way) = map
+        .tiles()
+        .filter(|&(t, _)| (-1..=1).all(|dy| (-1..=1).all(|dx| water(t + IVec2::new(dx, dy)))))
+        .find_map(|(t, _)| {
+            let pool = Map::center(t);
+            ways.into_iter().find_map(|way| {
+                let me = pool - way * 3.0;
+                let level = water(Map::tile_of(me)) && (map.height_at(me) - map.height_at(pool)).abs() < 0.1;
+                (level && map.shot_clear((me, map.height_at(me)), (pool, map.height_at(pool)))).then_some((pool, me, way))
+            })
+        })
+        .expect("water to stand monsters in, and somewhere to hit them from");
+    let mut p = Party::new(5915, "javelinist", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && player::<Health>(&mut p.server, 1).is_some());
+    // Two zombies, placed well away from the throw's line, then stood in the water on one spot.
+    let aside = map
+        .tiles()
+        .map(|(t, _)| Map::center(t))
+        .find(|at| map.walkable_at(*at) && (*at - me).dot(way).abs() > 12.0 && (*at - me).perp_dot(way).abs() > 6.0)
+        .expect("open ground off the throw's line");
+    p.ask(RoomRequest::PlaceZombies { at: aside, count: 2 });
+    let zombies = |p: &mut Party| {
+        let world = p.server.world_mut();
+        world.query::<(Entity, &Team)>().iter(world).filter(|(_, t)| t.0 == ZOMBIES).map(|(e, _)| e).collect::<Vec<_>>()
+    };
+    p.until(Duration::from_secs(3), "two zombies", |p| zombies(p).len() == 2);
+    let zombies = zombies(&mut p);
+    // Frozen to the spot (they don't walk, but what moves them still does), and kept whole.
+    let stand = |p: &mut Party, put: &[(Entity, Vec2)]| {
+        let world = p.server.world_mut();
+        for zombie in &zombies {
+            let mut z = world.entity_mut(*zombie);
+            z.get_mut::<Chilled>().unwrap().rooted = Span { from: 0, until: u32::MAX };
+            let max = z.get::<MaxHealth>().unwrap().0;
+            z.get_mut::<Health>().unwrap().0 = max;
+        }
+        for (zombie, at) in put {
+            world.entity_mut(*zombie).get_mut::<Pos>().unwrap().0 = *at;
+        }
+        place(&mut p.server, 1, me);
+    };
+    let at = |p: &mut Party, zombie: Entity| p.server.world().get::<Pos>(zombie).unwrap().0;
+    for _ in 0..10 {
+        stand(&mut p, &[(zombies[0], pool), (zombies[1], pool)]);
+        p.update();
+    }
+    p.until(Duration::from_secs(5), "the two nudged apart", |p| {
+        stand(p, &[]);
+        at(p, zombies[0]).distance(at(p, zombies[1])) > 0.4
+    });
+    for zombie in &zombies {
+        assert!(water(Map::tile_of(at(&mut p, *zombie))), "nudged out of the water: {}", at(&mut p, *zombie));
+    }
+    // One alone in the water, the other back out of the way: our javelin knocks it back along
+    // its flight.
+    for _ in 0..30 {
+        stand(&mut p, &[(zombies[0], pool), (zombies[1], aside)]);
+        p.update();
+    }
+    p.until(Duration::from_secs(8), "the one in the water knocked back", |p| {
+        stand(p, &[]);
+        // Fire is a click the server uses up: keep clicking until the throw goes off.
+        set_input(&mut p.client, PlayerInput { aim: way, fire: true, ..default() });
+        (at(p, zombies[0]) - pool).dot(way) > 0.2
+    });
+    set_input(&mut p.client, PlayerInput::default());
+    let pushed = at(&mut p, zombies[0]);
+    assert!(water(Map::tile_of(pushed)), "knocked out of the water: {pushed}");
+}

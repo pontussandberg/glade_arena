@@ -298,11 +298,12 @@ pub(super) fn tick_items(
     zones.0.retain(|zone| zone.until > now);
     for zone in &zones.0 {
         if zone.pull > 0.0 {
-            // Only its maker's foes, as its pulse hurts (never them, nor the sheltered).
-            for (entity, id, (room, team), pos, health, .., (sheltered, decoy, _, class, elite)) in targets.iter() {
+            // Only its maker's foes, as its pulse hurts (never them, nor the sheltered): each as
+            // far as it could walk from as high as its feet are, wading or up on a roof too.
+            for (entity, id, (room, team), pos, health, .., (sheltered, decoy, motion, class, elite)) in targets.iter() {
                 if health.0 > 0 && !sheltered && id.0 != zone.by.id && !owns(zone.by.id, decoy) && foes(zone.by.side, (*room, *team)) && pos.0.distance(zone.at) <= zone.radius + PLAYER_RADIUS * class.def().hit_size(elite) {
                     let next = pos.0.move_towards(zone.at, zone.pull * TICK_DT);
-                    if lobby.map(room).line_walkable(pos.0, next) {
+                    if lobby.map(room).line_walkable_at(pos.0, next, motion.height) {
                         commands.entity(entity).try_insert(Pos(next));
                     }
                 }

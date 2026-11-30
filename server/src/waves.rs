@@ -590,7 +590,7 @@ pub(super) fn shelter(
     lobby: Res<Lobby>,
     mut back: RemovedComponents<Dead>,
     players: Query<(&InRoom, &Pos), With<ControlledBy>>,
-    mut monsters: Query<(&InRoom, &mut Pos), (With<Mob>, Without<ControlledBy>)>,
+    mut monsters: Query<(&InRoom, &mut Pos, &Motion), (With<Mob>, Without<ControlledBy>)>,
     sheltered: Query<(Entity, &Sheltered)>,
 ) {
     let now = timeline.tick().0;
@@ -603,17 +603,18 @@ pub(super) fn shelter(
         commands.entity(player).try_insert(Sheltered { until: now + SHELTER_TICKS });
         spawn_fx(&mut commands, *room, Fx::at(FxKind::Blast(FxColor::Spirit), at.0, REBIRTH_REACH, now, 14));
         let map = lobby.map(room);
-        for (monster_room, mut pos) in &mut monsters {
+        for (monster_room, mut pos, motion) in &mut monsters {
             let away = pos.0 - at.0;
             if monster_room != room || away.length() >= REBIRTH_REACH {
                 continue;
             }
-            // Out along the way it was from us, as far as the ground goes.
+            // Out along the way it was from us, as far as it could walk from as high as its
+            // feet are (wading and up on a roof too).
             let dir = away.try_normalize().unwrap_or(Vec2::X);
             let to = (1..=(REBIRTH_REACH * 4.0) as i32)
                 .map(|step| at.0 + dir * step as f32 * 0.25)
                 .filter(|p| p.distance(at.0) > away.length())
-                .take_while(|p| map.line_walkable(pos.0, *p))
+                .take_while(|p| map.line_walkable_at(pos.0, *p, motion.height))
                 .last();
             if let Some(to) = to {
                 pos.0 = to;
