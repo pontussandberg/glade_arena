@@ -249,9 +249,10 @@ struct Room {
     things: Vec<Entity>,
     /// Target dummies, in the order they were placed (practice only).
     dummies: Vec<Entity>,
-    /// Zombies asked for this tick (which, how many): they're spawned by commands, so not yet in
-    /// the world to be counted against `MAX_ROOM_MONSTERS` by the next request the same tick.
-    placing: (u32, usize),
+    /// Zombies asked for this frame (when, how many): spawned by commands, they're not in the
+    /// world to be counted against `MAX_ROOM_MONSTERS` till the next frame. By the frame, not the
+    /// tick: requests are handled every frame, several to a tick.
+    placing: (Duration, usize),
     /// Kills that win its match; `None`: it never ends (practice, quick join).
     goal: Option<u32>,
     /// Each team's kills (`TEAMS` order), in teams.
@@ -433,9 +434,10 @@ impl Lobby {
         self.rooms.get(&key).is_some_and(|room| room.hunting() || room.live_run().is_some() || room.practice)
     }
 
-    /// The rooms with a run on.
+    /// The rooms with a run on, or a lost one still shown (a lobby's is cleared away after a while:
+    /// `back_to_the_lobby`).
     pub(crate) fn runs(&self) -> Vec<(RoomKey, InRoom)> {
-        self.rooms.iter().filter(|(_, room)| room.live_run().is_some()).map(|(key, room)| (*key, room.in_room(*key))).collect()
+        self.rooms.iter().filter(|(_, room)| room.started && room.run.is_some()).map(|(key, room)| (*key, room.in_room(*key))).collect()
     }
 
     /// Room `key`'s run (or its last), whether it's on or not.
@@ -509,25 +511,25 @@ impl Lobby {
     }
 
     /// Room `key`'s lost run has been shown long enough: if it's a lobby's, the match is over and
-    /// everyone is back in the lobby as before its start, to ready up and go again (their
-    /// fighters gone: who's left to remove, and what of the room's own to keep, are handed
-    /// back). A solo run's or a quick-joined room's end shows until each leaves, as it did.
-    pub(crate) fn back_to_the_lobby(&mut self, key: RoomKey) -> Option<Vec<Entity>> {
-        let room = self.rooms.get_mut(&key).filter(|room| room.lobbied && room.started)?;
+    /// everyone is back in the lobby as before its start, to ready up and go again, and whether
+    /// it was (the caller clears the match's fighters and shots away). A solo run's or a
+    /// quick-joined room's end shows until each leaves, as it did.
+    pub(crate) fn back_to_the_lobby(&mut self, key: RoomKey) -> bool {
+        let Some(room) = self.rooms.get_mut(&key).filter(|room| room.lobbied && room.started) else { return false };
         room.started = false;
         room.run = None;
         room.shown_run = None;
         room.changed = true;
         self.list_changed = true;
         info!(room = key.0, "the run is over: back in the lobby");
-        for member in room.members.clone() {
-            if let Some(guest) = self.guests.get_mut(&member) {
+        for member in &room.members {
+            if let Some(guest) = self.guests.get_mut(member) {
                 guest.playing = false;
                 guest.ready = false;
                 guest.fighter = None;
             }
         }
-        Some(self.rooms[&key].things.clone())
+        true
     }
 
     /// Room `key`'s run is lost: onto the leaderboards; its end shows a while, then a lobby's
@@ -569,9 +571,8 @@ impl Lobby {
         }
     }
 
-    /// `killer` killed a zombie in room `key`: counted if they're a member. How many they had
-    /// killed before it.
-    pub(crate) fn count_zombie_kill(&mut self, key: RoomKey, killer: PeerId) -> Option<u32> {
+    /// `killer` killed a zombie in room `key`: counted if they're a member (`None` if not).
+    pub(crate) fn count_zombie_kill(&mut self, key: RoomKey, killer: PeerId) -> Option<()> {
         let room = self.rooms.get_mut(&key)?;
         let link = room.members.iter().copied().find(|link| self.guests.get(link).is_some_and(|g| g.peer == killer))?;
         let pvp = !room.mode.pve();
@@ -586,7 +587,7 @@ impl Lobby {
         if pvp {
             guest.satchel.gold += arena_shared::items::PVP_ZOMBIE_GOLD;
         }
-        Some(guest.zombie_kills - 1)
+        Some(())
     }
 
     /// `killer` killed `victim` in room `key`, at `now`: it counts toward the match if both are
@@ -1051,9 +1052,10 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             let open = places.into_iter().map(|k| at + side * k.x as f32 + back * k.y as f32).filter(|spot| {
                 map.walkable_at(*spot) && map.line_walkable(at, *spot) && there.iter().all(|other| other.distance(*spot) >= ZOMBIE_SPACING)
             });
-            // No more than a room holds, counting those asked for earlier this tick.
-            let standing = ctx.zombies.iter().filter(|(_, r, _)| r.key == key).count();
-            let now = ctx.now();
+            // No more than a room holds, counting those asked for earlier this frame (not the
+            // dead, lying a moment before they're gone).
+            let standing = ctx.zombies.iter().filter(|(_, r, dead)| r.key == key && !dead).count();
+            let now = ctx.time.elapsed();
             let room = lobby.rooms.get_mut(&key).expect("in it");
             if room.placing.0 != now {
                 room.placing = (now, 0);
@@ -1278,7 +1280,7 @@ fn create(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, leade
         members: Vec::new(),
         things,
         dummies: Vec::new(),
-        placing: (0, 0),
+        placing: (Duration::ZERO, 0),
         goal: None,
         team_kills: [0; 2],
         winner: None,
@@ -1337,17 +1339,18 @@ fn mode_team(mode: Mode, n: usize) -> u8 {
     }
 }
 
-/// Whether `link` may trade now: in a run, their fighter on its feet by the shopkeeper. What it
-/// fights as.
+/// Whether `link` may trade now: in a run, in the arena, their fighter on its feet by the
+/// shopkeeper. What it fights as.
 fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result<ClassId, &'static str> {
     let room = &lobby.rooms[&key];
     if !room.practice && !(room.started && if room.mode.pve() { room.live_run().is_some() } else { room.hunting() }) {
         return Err("The shop is open while a match is on");
     }
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
-    let (pos, class) = ctx.fighter_of(lobby.fighter(link)).ok_or("You're not in the arena")?;
+    // Not from the lobby, with their fighter left standing by the merchant.
+    let (pos, class) = ctx.fighter_of(lobby.fighter(link)).filter(|_| lobby.playing(link)).ok_or("You're not in the arena")?;
     if ctx.fallen(lobby.fighter(link)) {
-        return Err("You can't trade while you're down");
+        return Err("You can't trade while you're out of the fight");
     }
     if pos.distance(shop) > SHOP_RADIUS + 0.5 {
         return Err("Walk up to the merchant to trade");
@@ -1610,10 +1613,17 @@ fn send_updates(mut lobby: ResMut<Lobby>, mut list_sent_at: Local<Option<Duratio
 }
 
 impl Lobby {
-    /// Who in room `key` is fighting: their guest ids, names and classes.
-    pub(crate) fn roster(&self, key: RoomKey) -> Vec<(u32, String, ClassId)> {
+    /// Who in room `key` is fighting: their guest ids, names and classes. One with a fighter in
+    /// the field counts as what that fighter is (`fielded`, by link), not a class picked since;
+    /// so does one out in the lobby with their fighter left standing, which fights the wave all
+    /// the same.
+    pub(crate) fn roster(&self, key: RoomKey, fielded: impl Fn(Entity) -> Option<ClassId>) -> Vec<(u32, String, ClassId)> {
         let Some(room) = self.rooms.get(&key) else { return Vec::new() };
-        room.members.iter().filter_map(|link| self.guests.get(link)).filter(|g| g.playing).filter_map(|g| Some((g.id, g.name.clone(), g.class?))).collect()
+        room.members
+            .iter()
+            .filter_map(|link| Some((*link, self.guests.get(link)?)))
+            .filter_map(|(link, g)| Some((g.id, g.name.clone(), fielded(link).or(g.class.filter(|_| g.playing))?)))
+            .collect()
     }
 
     /// A run went onto the leaderboards (`Room::score_run`): everyone sees them again, and each
