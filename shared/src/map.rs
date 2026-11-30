@@ -617,7 +617,7 @@ impl Map {
     /// a click sends a walker).
     fn steps(&self, here: IVec2, wading: bool) -> impl Iterator<Item = (IVec2, u32)> + '_ {
         let open = self.index(here).and_then(|i| self.open_steps.get(i)).copied().unwrap_or(0);
-        let over = move |t: IVec2| if wading { self.routable(t) } else { self.walkable(t) };
+        let over = move |t: IVec2| self.passable(t, wading);
         STEPS.into_iter().enumerate().filter_map(move |(k, d)| {
             let next = here + d;
             let diagonal = d.x != 0 && d.y != 0;
@@ -724,6 +724,12 @@ impl Map {
     /// somewhere on it (`stand`): what the routes are searched over (`steps`).
     pub fn routable(&self, t: IVec2) -> bool {
         self.index(t).is_some_and(|i| self.routes_over(self.tiles[i]) && self.stands.get(i).is_none_or(Option::is_some))
+    }
+
+    /// `wading`, whether a monster's route runs over tile `t` (`routable`); else whether a click
+    /// can send a walker there (`walkable`).
+    fn passable(&self, t: IVec2, wading: bool) -> bool {
+        if wading { self.routable(t) } else { self.walkable(t) }
     }
 
     /// Where on tile `t` a walker stands: its middle, or the spot nearest it that's clear of
@@ -954,8 +960,7 @@ impl Map {
     /// `find_path`; `wading`, through water where it's waded too (`steps`).
     fn find_route(&self, from: IVec2, to: IVec2, wading: bool) -> Option<Vec<IVec2>> {
         let (start, goal) = (self.index(from)?, self.index(to)?);
-        let over = |t: IVec2| if wading { self.routable(t) } else { self.walkable(t) };
-        if !over(from) || !over(to) {
+        if !self.passable(from, wading) || !self.passable(to, wading) {
             return None;
         }
         let n = self.tiles.len();
@@ -1414,24 +1419,29 @@ pub struct Approach {
 }
 
 impl Map {
-    /// The approach to `prey` for a walker at `from`. The one worked out last for the prey's
-    /// tile, if `from` has a route to its spot (as everything on the same ground has): a pack
-    /// after the same prey shares it.
+    /// The approach to `prey` for a walker at `from`. One worked out already for the prey's
+    /// tile, if the tile `from` walks from has a route to its spot (as everything on the same
+    /// ground has; not merely one beside it, which may be across a fence): a pack after the
+    /// same prey shares it. Walkers on ground with no route between keep one each, so they
+    /// don't work out each other's again in turn.
     fn approach(&self, from: Vec2, prey: Vec2) -> Option<Arc<Approach>> {
         thread_local! {
-            static APPROACHES: RefCell<HashMap<(MapId, IVec2), Arc<Approach>>> = RefCell::default();
+            static APPROACHES: RefCell<HashMap<(MapId, IVec2), Vec<Arc<Approach>>>> = RefCell::default();
         }
         let key = (self.id, Map::tile_of(prey));
+        let start = self.walk_start(from).and_then(|t| self.index(t))?;
         APPROACHES.with_borrow_mut(|approaches| {
-            if let Some(shared) = approaches.get(&key).filter(|approach| self.routed(&approach.field, from)) {
+            if let Some(shared) = approaches.get(&key).and_then(|all| all.iter().find(|approach| approach.field.dist[start] != u32::MAX)) {
                 return Some(shared.clone());
             }
             if approaches.len() > 64 {
                 approaches.clear();
             }
             let spot = self.closest_on_foot(from, prey)?;
-            let approach = Arc::new(Approach { spot, field: self.flow_field([spot]) });
-            approaches.insert(key, approach.clone());
+            // The prey's tiles next to each other mostly have the same spot: its field is that one's.
+            let same = approaches.iter().filter(|((map, _), _)| *map == self.id).flat_map(|(_, all)| all).find(|approach| approach.spot == spot).cloned();
+            let approach = same.unwrap_or_else(|| Arc::new(Approach { spot, field: self.flow_field([spot]) }));
+            approaches.entry(key).or_default().push(approach.clone());
             Some(approach)
         })
     }
@@ -1487,9 +1497,11 @@ impl Pursuit {
             };
         }
         let stands = map.stood_on(pos, feet);
-        // By its prey, standing no lower than what the prey stands on: there.
-        let level = map.floor_at(prey, prey_feet) - STEP_UP;
-        if stands && pos.distance(prey) <= PURSUIT_REACH && feet >= level {
+        // By its prey, standing about as high as what the prey stands on: there. Not up on a
+        // roof over a prey on the ground below it, which it comes down to.
+        let prey_floor = map.floor_at(prey, prey_feet);
+        let level = prey_floor - STEP_UP;
+        if stands && pos.distance(prey) <= PURSUIT_REACH && feet >= level && feet <= prey_floor + STEP_UP {
             self.climbing = None;
             return Act::Idle;
         }
@@ -1529,7 +1541,7 @@ impl Pursuit {
         if self.approach.as_ref().is_none_or(|(tile, _)| *tile != prey_tile) {
             self.approach = map.approach(pos, prey).map(|approach| (prey_tile, approach));
         }
-        let Some((_, approach)) = self.approach.clone() else { return Act::Idle };
+        let Some((_, approach)) = &self.approach else { return Act::Idle };
         if pos.distance(approach.spot) <= APPROACH_REACH {
             self.climbing = Some(now + CLIMB_GIVE_UP_TICKS);
             return climb();

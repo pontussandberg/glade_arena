@@ -278,8 +278,9 @@ pub(super) fn think(
             None => def.attack.hit_span(false).map_or(1.0, |(_, far)| far) * 0.8,
         };
         // Stuck (`STUCK_TICKS`): to the lair nearest its prey, to come at it afresh from there.
-        // Standing in reach of prey it can see is fighting, not being stuck: the clock starts again.
-        if pos.0.distance(mob.still.0) > STUCK_MOVED || (dist <= reach && sees) {
+        // Standing in reach of prey it can see, and strike as high or low as it is, is fighting,
+        // not being stuck: the clock starts again. Under prey up on a roof, it isn't.
+        if pos.0.distance(mob.still.0) > STUCK_MOVED || (dist <= reach && sees && level) {
             mob.still = (pos.0, now);
         } else if now.saturating_sub(mob.still.1) >= STUCK_TICKS
             && let Some(lair) = (if map.lairs.is_empty() { &map.spawn_points } else { &map.lairs })
@@ -299,13 +300,10 @@ pub(super) fn think(
         // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
         let field = fields.0.get(&room.key).map(|(.., field)| field);
         let act = mob.pursuit.act(map, field, (pos.0, motion.height), (target, target_feet), now);
-        let climb = match act {
-            Act::Climb(to, feet) => Some((to, feet)),
-            _ => None,
-        };
-        let way = match act {
-            Act::Walk(dir) => dir,
-            _ => Vec2::ZERO,
+        let (way, climb) = match act {
+            Act::Walk(dir) => (dir, None),
+            Act::Climb(to, feet) => (Vec2::ZERO, Some((to, feet))),
+            Act::Idle => (Vec2::ZERO, None),
         };
         let walk_to = |input: &mut PlayerInput, _goal: Vec2| {
             input.move_to = None;
@@ -366,7 +364,8 @@ pub(super) fn think(
                 Trick::Lunge { slot, within } => {
                     let slot = AbilitySlot(*slot);
                     let ready = def.ability(slot).is_some_and(|a| now >= cooldowns.usable_at(slot, a));
-                    if ready && sees && dist > 2.0 && dist < *within {
+                    // Not off the face of what it's climbing.
+                    if ready && sees && climb.is_none() && dist > 2.0 && dist < *within {
                         // Through its prey, not just up to it.
                         input.order_cast(slot, to + to.normalize_or_zero() * 1.5);
                     }
@@ -429,7 +428,8 @@ pub(super) fn think(
                         }
                     }
                 }
-                Trick::Blink { within, distance, leaves, .. } if dist < *within => {
+                // Not while climbing: it would land with its feet held as high as the climb's.
+                Trick::Blink { within, distance, leaves, .. } if dist < *within && climb.is_none() => {
                     // As far away from its prey as there's open ground for: straight away first,
                     // then turning further round, the whole way if it must, then a shorter hop.
                     // Never through a wall, nor into somewhere it can't be got at.
