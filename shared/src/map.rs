@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use bevy::math::{IVec2, Vec2};
 use serde::{Deserialize, Serialize};
@@ -611,14 +611,20 @@ impl Map {
     }
 
     /// Where a walker on tile `here` can step next, and what the step costs (10 straight, 14
-    /// diagonal): the eight tiles round it that are walkable, never cutting a blocked corner.
-    fn steps(&self, here: IVec2) -> impl Iterator<Item = (IVec2, u32)> + '_ {
+    /// diagonal, more into water it wades, by how much that slows it): the eight tiles round it
+    /// a route runs over, never cutting a blocked corner. `wading`, through water where it's
+    /// waded too (`routable`: a monster's route); else over dry ground only (`walkable`: where
+    /// a click sends a walker).
+    fn steps(&self, here: IVec2, wading: bool) -> impl Iterator<Item = (IVec2, u32)> + '_ {
         let open = self.index(here).and_then(|i| self.open_steps.get(i)).copied().unwrap_or(0);
+        let over = move |t: IVec2| if wading { self.routable(t) } else { self.walkable(t) };
         STEPS.into_iter().enumerate().filter_map(move |(k, d)| {
             let next = here + d;
             let diagonal = d.x != 0 && d.y != 0;
-            let clear = open & (1 << k) != 0 && self.walkable(next) && (!diagonal || (self.walkable(here + IVec2::new(d.x, 0)) && self.walkable(here + IVec2::new(0, d.y))));
-            clear.then_some((next, if diagonal { 14 } else { 10 }))
+            let clear = open & (1 << k) != 0 && over(next) && (!diagonal || (over(here + IVec2::new(d.x, 0)) && over(here + IVec2::new(0, d.y))));
+            let cost = if diagonal { 14 } else { 10 };
+            // Only routable where it's waded, which is that much slower.
+            clear.then_some((next, if self.get(next) == Tile::Water { (cost as f32 / MARSH_SPEED) as u32 } else { cost }))
         })
     }
 
@@ -705,7 +711,19 @@ impl Map {
     /// Whether a walker can stand on tile `t`: open ground, with room for a body somewhere on it
     /// beside whatever stands there (a post, a parapet, a fence's rail: `stand`).
     pub fn walkable(&self, t: IVec2) -> bool {
-        self.index(t).is_some_and(|i| self.tiles[i].walkable() && self.stands.get(i).is_none_or(Option::is_some))
+        self.routable(t) && self.get(t).walkable()
+    }
+
+    /// Whether a route on foot can run over ground of this kind: open ground, and water where
+    /// it's waded (`wades`). No one is put down in water, or sent to it, so it isn't `walkable`.
+    fn routes_over(&self, tile: Tile) -> bool {
+        tile.walkable() || (self.wades && tile == Tile::Water)
+    }
+
+    /// Whether a route on foot can run over tile `t` (`routes_over`), with room for a body
+    /// somewhere on it (`stand`): what the routes are searched over (`steps`).
+    pub fn routable(&self, t: IVec2) -> bool {
+        self.index(t).is_some_and(|i| self.routes_over(self.tiles[i]) && self.stands.get(i).is_none_or(Option::is_some))
     }
 
     /// Where on tile `t` a walker stands: its middle, or the spot nearest it that's clear of
@@ -927,10 +945,17 @@ impl Map {
         })
     }
 
-    /// A* over tiles, 8 directions, no cutting corners past blocked tiles. Includes both ends.
+    /// A* over tiles, 8 directions, no cutting corners past blocked tiles, over dry ground.
+    /// Includes both ends.
     pub fn find_path(&self, from: IVec2, to: IVec2) -> Option<Vec<IVec2>> {
+        self.find_route(from, to, false)
+    }
+
+    /// `find_path`; `wading`, through water where it's waded too (`steps`).
+    fn find_route(&self, from: IVec2, to: IVec2, wading: bool) -> Option<Vec<IVec2>> {
         let (start, goal) = (self.index(from)?, self.index(to)?);
-        if !self.walkable(from) || !self.walkable(to) {
+        let over = |t: IVec2| if wading { self.routable(t) } else { self.walkable(t) };
+        if !over(from) || !over(to) {
             return None;
         }
         let n = self.tiles.len();
@@ -955,7 +980,7 @@ impl Map {
                 return Some(path);
             }
             let here = self.tile_at(i);
-            for (next, step) in self.steps(here) {
+            for (next, step) in self.steps(here, wading) {
                 let j = self.index(next).unwrap();
                 let c = cost[i] + step;
                 if c < cost[j] {
@@ -1016,7 +1041,7 @@ impl Map {
         }
         let mut blocker = self.line_blocker(pos, goal);
         let start = Map::tile_of(pos);
-        let path = self.cached_path(start, target_tile)?;
+        let path = self.cached_path(start, target_tile, false)?;
         // The goal is out of sight (or up too steep a rise): find the farthest tile on the path
         // whose stand isn't, the target tile's first. Tiles next to each other on the path are
         // mostly hidden by the same obstacle, so the one that hid the last tile is tried first.
@@ -1050,37 +1075,37 @@ fn line_points(a: Vec2, b: Vec2) -> impl Iterator<Item = Vec2> {
 type Path = Option<Rc<[IVec2]>>;
 
 impl Map {
-    /// `find_path`, remembered. Movement asks for the same (tile, target) pair every tick until
+    /// `find_route`, remembered. Movement asks for the same (tile, target) pair every tick until
     /// the player changes tile; the answer only depends on the map and
     /// those two tiles, so a cache returns exactly what a fresh search would.
-    fn cached_path(&self, from: IVec2, to: IVec2) -> Path {
+    fn cached_path(&self, from: IVec2, to: IVec2, wading: bool) -> Path {
         thread_local! {
-            static PATHS: RefCell<HashMap<(MapId, IVec2, IVec2), Path>> = RefCell::default();
+            static PATHS: RefCell<HashMap<(MapId, IVec2, IVec2, bool), Path>> = RefCell::default();
         }
         PATHS.with_borrow_mut(|paths| {
             if paths.len() > 512 {
                 paths.clear();
             }
-            paths.entry((self.id, from, to)).or_insert_with(|| self.find_path(from, to).map(Rc::from)).clone()
+            paths.entry((self.id, from, to, wading)).or_insert_with(|| self.find_route(from, to, wading).map(Rc::from)).clone()
         })
     }
 }
 
-/// How far every walkable tile is from the nearest of some sources, walking (10 a step, 14 a
-/// diagonal one, no cutting corners): for many walkers all headed for the nearest of a few
-/// points, one search instead of one each (`downhill`). Only the server uses it, for monsters.
+/// How far every tile a route runs over is from the nearest of some sources, walking (what each
+/// step costs: `Map::steps`): for many walkers all headed for the nearest of a few points, one
+/// search instead of one each (`downhill`). Only the server uses it, for monsters.
 pub struct FlowField {
     dist: Vec<u32>,
 }
 
 impl Map {
-    /// The field toward `sources` (points on the map; ones off walkable ground are skipped).
+    /// The field toward `sources` (points on the map; ones no route runs to are skipped).
     pub fn flow_field(&self, sources: impl IntoIterator<Item = Vec2>) -> FlowField {
         let mut dist = vec![u32::MAX; self.tiles.len()];
         let mut open = BinaryHeap::new();
         for p in sources {
             let t = Map::tile_of(p);
-            if let Some(i) = self.index(t).filter(|_| self.walkable(t)) {
+            if let Some(i) = self.index(t).filter(|_| self.routable(t)) {
                 dist[i] = 0;
                 open.push(Reverse((0, i)));
             }
@@ -1095,11 +1120,9 @@ impl Map {
             let here = self.tile_at(i);
             for step in STEPS {
                 let prev = here - step;
-                let Some(j) = self.index(prev).filter(|_| self.walkable(prev)) else { continue };
-                if !self.steps(prev).any(|(next, _)| next == here) {
-                    continue;
-                }
-                let nd = d + if step.x != 0 && step.y != 0 { 14 } else { 10 };
+                let Some(j) = self.index(prev).filter(|_| self.routable(prev)) else { continue };
+                let Some((_, cost)) = self.steps(prev, true).find(|(next, _)| *next == here) else { continue };
+                let nd = d + cost;
                 if nd < dist[j] {
                     dist[j] = nd;
                     open.push(Reverse((nd, j)));
@@ -1129,12 +1152,13 @@ impl Map {
     }
 
     /// Pure pursuit along the route: the walk's direction toward a point `PURSUIT_LOOKAHEAD` meters
-    /// ahead of where the walker is on the A* path to `goal` (its tiles' stands). The point moves
+    /// ahead of where the walker is on the A* path to `goal` (its tiles' stands; a monster's
+    /// path, through water where it's waded). The point moves
     /// smoothly with the walker, so the direction never flips between two targets. `None` if there's
     /// no path.
     pub fn pursue_dir(&self, pos: Vec2, goal: Vec2, hint: &mut (IVec2, usize)) -> Option<Vec2> {
         let start = self.walk_start(pos)?;
-        let path = self.cached_path(start, Map::tile_of(goal))?;
+        let path = self.cached_path(start, Map::tile_of(goal), true)?;
         let pts: Vec<Vec2> = path.iter().map(|t| self.stand(*t)).collect();
         if pts.len() < 2 {
             return Some((goal - pos).normalize_or_zero());
@@ -1209,18 +1233,17 @@ impl Map {
         [walk, walk.with_y(0.0), walk.with_x(0.0)].into_iter().find(|s| s.length_squared() > 1e-9 && self.line_walkable_at(pos, pos + *s, feet)).map_or(0.0, |s| s.length())
     }
 
-    /// The walkable tile a walker at `pos` walks from: its own, or the nearest walkable one beside it
-    /// when it's pushed into a tile it can't stand on (a wall's corner it slid into).
+    /// The tile a walker at `pos` walks from: its own, or the nearest one beside it a route runs
+    /// over when it's pushed into a tile it can't stand on (a wall's corner it slid into), or is
+    /// up on something (a roof it climbed) a few tiles across.
     fn walk_start(&self, pos: Vec2) -> Option<IVec2> {
         let here = Map::tile_of(pos);
-        if self.walkable(here) {
+        if self.routable(here) {
             return Some(here);
         }
-        // Shallow water is waded, not walked (no route runs through it), so a body can be in it with
-        // no walkable tile beside it: the nearest walkable tile a few out.
         (1..=8)
             .flat_map(|r| (-r..=r).flat_map(move |dy| (-r..=r).map(move |dx| here + IVec2::new(dx, dy))))
-            .filter(|t| self.walkable(*t))
+            .filter(|t| self.routable(*t))
             .min_by(|a, b| Map::center(*a).distance_squared(pos).total_cmp(&Map::center(*b).distance_squared(pos)))
     }
 
@@ -1239,7 +1262,7 @@ impl Map {
             if best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, at));
             }
-            for (next, _) in self.steps(at) {
+            for (next, _) in self.steps(at, true) {
                 if let Some(j) = self.index(next).filter(|&j| !seen[j]) {
                     seen[j] = true;
                     queue.push_back(next);
@@ -1326,7 +1349,7 @@ impl Map {
         if here == 0 {
             return Some(self.stand(at));
         }
-        self.steps(at)
+        self.steps(at, true)
             .filter_map(|(t, _)| self.index(t).map(|i| (field.dist[i], t)))
             .min_by_key(|(d, _)| *d)
             .filter(|(d, _)| *d < here)
@@ -1343,12 +1366,12 @@ impl Map {
             if here == 0 || here == u32::MAX {
                 break;
             }
-            let next = self.steps(at).filter_map(|(t, _)| self.index(t).map(|i| (field.dist[i], t))).min_by_key(|(d, _)| *d)?;
+            let next = self.steps(at, true).filter_map(|(t, _)| self.index(t).map(|i| (field.dist[i], t))).min_by_key(|(d, _)| *d)?;
             if next.0 >= here {
                 break;
             }
             at = next.1;
-            if self.line_walkable(pos, self.stand(at)) {
+            if self.walks_between(pos, self.stand(at), 0.1) {
                 best = Some(self.stand(at));
             } else if best.is_some() {
                 break;
@@ -1369,24 +1392,79 @@ const PURSUIT_LOOKAHEAD: f32 = 0.8;
 const PURSUIT_STEP: f32 = 0.1;
 /// How far (meters) off the route a walker can be and still be on it (`pursue`).
 const PURSUIT_LOST: f32 = 1.0;
+/// How near the spot it climbs from a monster starts its climb.
+const APPROACH_REACH: f32 = 0.6;
 
 /// What a monster does this tick to get at a prey it may not be able to walk to (see `Pursuit::act`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     /// Walk this way (a unit direction).
     Walk(Vec2),
-    /// Climb a step to this point (no walls in the way: it's going up the side of something).
-    Climb(Vec2),
+    /// A step of a climb: to this point, its feet this high (up the side of something, over
+    /// it, down it).
+    Climb(Vec2, f32),
     Idle,
 }
 
+/// Where the monsters with no route on foot to a prey walk to, to climb from there: the spot
+/// nearest the prey they can walk to (`Map::closest_on_foot`), and the field toward it.
+pub struct Approach {
+    spot: Vec2,
+    field: FlowField,
+}
+
+impl Map {
+    /// The approach to `prey` for a walker at `from`. The one worked out last for the prey's
+    /// tile, if `from` has a route to its spot (as everything on the same ground has): a pack
+    /// after the same prey shares it.
+    fn approach(&self, from: Vec2, prey: Vec2) -> Option<Arc<Approach>> {
+        thread_local! {
+            static APPROACHES: RefCell<HashMap<(MapId, IVec2), Arc<Approach>>> = RefCell::default();
+        }
+        let key = (self.id, Map::tile_of(prey));
+        APPROACHES.with_borrow_mut(|approaches| {
+            if let Some(shared) = approaches.get(&key).filter(|approach| self.routed(&approach.field, from)) {
+                return Some(shared.clone());
+            }
+            if approaches.len() > 64 {
+                approaches.clear();
+            }
+            let spot = self.closest_on_foot(from, prey)?;
+            let approach = Arc::new(Approach { spot, field: self.flow_field([spot]) });
+            approaches.insert(key, approach.clone());
+            Some(approach)
+        })
+    }
+
+    /// Whether something keeps a climber with its feet `feet` high from going straight from `a`
+    /// to `b`: what stands there (a wall, a roof, a crate) not yet under its feet, or the
+    /// ground itself higher than it steps. It goes up the face of it till nothing does.
+    fn climb_blocked(&self, a: Vec2, b: Vec2, feet: f32) -> bool {
+        self.height_at(b) > feet + STEP_UP || self.colliders_block(a, b, feet)
+    }
+
+    /// Whether a body at `pos` with its feet `feet` high stands on something (the ground, a
+    /// roof), not in the air or on the face of what it's climbing.
+    fn stood_on(&self, pos: Vec2, feet: f32) -> bool {
+        feet <= self.floor_at(pos, feet) + 1e-3
+    }
+
+    /// Whether a body at `p` with its feet `feet` high is on the ground the routes run over
+    /// there (or in the air over it: a jump), not up on something (a roof, a stack of crates).
+    pub fn on_foot(&self, p: Vec2, feet: f32) -> bool {
+        self.floor_at(p, feet) <= self.floor_at(p, self.height_at(p)) + STEP_UP
+    }
+}
+
 /// A monster's pursuit of its prey: it walks the route when there is one (`Route`). When there is
-/// none on foot, it walks to the closest spot it can reach on foot (`closest_on_foot`) and, once
-/// there, climbs straight at the prey (`Climb`) until it's in reach or gives up.
+/// none on foot (the prey is up on a roof, a stack of crates), it walks to the closest spot it
+/// can reach on foot (`Map::approach`) and climbs from there straight at the prey: up the face
+/// of whatever is in its way, over it, and down again, till it stands by its prey or gives up.
 #[derive(Default)]
 pub struct Pursuit {
-    /// Where it's walking to when there's no route, and the field toward that spot.
-    approach: Option<(Vec2, FlowField)>,
+    /// Where it's walking to when there's no route, and the prey's tile that's for: worked out
+    /// again when the prey has moved off it.
+    approach: Option<(IVec2, Arc<Approach>)>,
     /// A climb under way: when it gives up on it.
     climbing: Option<u32>,
     /// Which segment of its route it was on last (`Map::pursue_dir`).
@@ -1394,10 +1472,13 @@ pub struct Pursuit {
 }
 
 impl Pursuit {
-    /// What it does this tick: `field` is its room's flow field toward its prey.
-    pub fn act(&mut self, map: &Map, field: Option<&FlowField>, pos: Vec2, prey: Vec2, now: u32) -> Act {
-        let routed = field.is_some_and(|field| map.routed(field, pos));
-        if routed {
+    /// What it does this tick, from where it is (and how high its feet are) after a prey where
+    /// it is (and its feet): `field` is its room's flow field toward its prey.
+    pub fn act(&mut self, map: &Map, field: Option<&FlowField>, (pos, feet): (Vec2, f32), (prey, prey_feet): (Vec2, f32), now: u32) -> Act {
+        // Up on something, it's on no route, whatever runs under it; nor is there one to a prey
+        // that is.
+        let aloft = feet > map.floor_at(pos, map.height_at(pos)) + STEP_UP;
+        if !aloft && map.on_foot(prey, prey_feet) && field.is_some_and(|field| map.routed(field, pos)) {
             self.approach = None;
             self.climbing = None;
             return match map.pursue_dir(pos, prey, &mut self.hint).or_else(|| field.and_then(|f| map.steer(Some(f), pos, prey).1.try_normalize())) {
@@ -1405,33 +1486,58 @@ impl Pursuit {
                 None => Act::Idle,
             };
         }
-        let climb = |pos: Vec2| {
+        let stands = map.stood_on(pos, feet);
+        // By its prey, standing no lower than what the prey stands on: there.
+        let level = map.floor_at(prey, prey_feet) - STEP_UP;
+        if stands && pos.distance(prey) <= PURSUIT_REACH && feet >= level {
+            self.climbing = None;
+            return Act::Idle;
+        }
+        let climb = || {
+            let step = CLIMB_SPEED * crate::config::TICK_DT;
             let to = prey - pos;
             let dist = to.length();
-            Act::Climb(pos + to / dist.max(1e-6) * (CLIMB_SPEED * crate::config::TICK_DT).min(dist))
+            let next = pos + to / dist.max(1e-6) * step.min(dist);
+            // Up the face of what's in its way (or, right under its prey, through what that
+            // stands on) till its feet clear it.
+            if (dist < step && feet < level) || map.climb_blocked(pos, next, feet) {
+                return Act::Climb(pos, feet + step);
+            }
+            // Over it, and down again no sooner than it's past it.
+            let down = map.floor_at(next, feet).max(feet - step);
+            Act::Climb(next, if map.climb_blocked(pos, next, down) { feet } else { down })
         };
         if let Some(until) = self.climbing {
-            if now < until && pos.distance(prey) > PURSUIT_REACH {
-                return climb(pos);
+            if now < until {
+                return climb();
             }
+            // Given up: it lets go, and comes at it afresh from where it lands.
             self.climbing = None;
+            self.approach = None;
+            return Act::Idle;
         }
-        if self.approach.is_none() {
-            let Some(spot) = map.closest_on_foot(pos, prey) else { return Act::Idle };
-            self.approach = Some((spot, map.flow_field([spot])));
+        if !stands {
+            return Act::Idle;
         }
-        let Some((spot, field)) = self.approach.as_ref() else { return Act::Idle };
-        let spot = *spot;
-        if pos.distance(spot) <= 0.6 {
-            if pos.distance(prey) <= PURSUIT_REACH {
-                return Act::Idle;
-            }
+        // Up where a climb took it, with the prey gone on: after it from here, not back down to
+        // where it climbed from.
+        if aloft {
             self.climbing = Some(now + CLIMB_GIVE_UP_TICKS);
-            return climb(pos);
+            return climb();
         }
-        match map.steer(Some(field), pos, spot).1 {
-            walk if walk != Vec2::ZERO => Act::Walk(walk),
-            _ => Act::Idle,
+        let prey_tile = Map::tile_of(prey);
+        if self.approach.as_ref().is_none_or(|(tile, _)| *tile != prey_tile) {
+            self.approach = map.approach(pos, prey).map(|approach| (prey_tile, approach));
+        }
+        let Some((_, approach)) = self.approach.clone() else { return Act::Idle };
+        if pos.distance(approach.spot) <= APPROACH_REACH {
+            self.climbing = Some(now + CLIMB_GIVE_UP_TICKS);
+            return climb();
+        }
+        // There as it walks any route: along it, where it was on it last (`hint`).
+        match map.pursue_dir(pos, approach.spot, &mut self.hint).or_else(|| map.steer(Some(&approach.field), pos, approach.spot).1.try_normalize()) {
+            Some(dir) => Act::Walk(dir),
+            None => Act::Idle,
         }
     }
 }
@@ -1632,7 +1738,7 @@ mod tests {
                 for other in maps() {
                     let _ = other.next_waypoint(from, Map::center(t));
                 }
-                let path = m.cached_path(Map::tile_of(from), t).map(|p| p.to_vec());
+                let path = m.cached_path(Map::tile_of(from), t, false).map(|p| p.to_vec());
                 assert_eq!(path, m.find_path(Map::tile_of(from), t), "{:?}: {t}", m.id);
             }
         }
@@ -1826,7 +1932,7 @@ mod tests {
         let mut seen = std::collections::HashSet::from([start]);
         let mut todo = vec![start];
         while let Some(t) = todo.pop() {
-            for (next, _) in m.steps(t) {
+            for (next, _) in m.steps(t, true) {
                 if seen.insert(next) {
                     todo.push(next);
                 }
@@ -1855,15 +1961,17 @@ mod tests {
         for &lair in &m.lairs {
             let mut p = lair;
             let start = m.flow_distance(&field, p).expect("every lair reaches the camp");
+            // Walked as the sim walks it: through the water it wades, too.
+            let walks = |a: Vec2, b: Vec2| m.walks_between(a, b, 0.1);
             for _ in 0..4000 {
-                if m.line_walkable(p, goal) {
+                if walks(p, goal) {
                     break;
                 }
                 let next = m.downhill(&field, p).expect("a way on");
-                assert!(m.line_walkable(p, next), "{p} -> {next} goes through something");
+                assert!(walks(p, next), "{p} -> {next} goes through something");
                 p = p.move_towards(next, 0.25);
             }
-            assert!(m.line_walkable(p, goal), "from {lair} ({start}) stuck at {p}");
+            assert!(walks(p, goal), "from {lair} ({start}) stuck at {p}");
         }
     }
 

@@ -730,6 +730,14 @@ pub struct Motion {
     pub height: f32,
 }
 
+impl Motion {
+    /// Still, its feet `height` high, and there through this tick's fall (`sim::move_player`):
+    /// held on the face of what it climbs, or put down somewhere.
+    pub fn held(height: f32) -> Motion {
+        Motion { along: Vec2::ZERO, rise: crate::config::RISE_GRAVITY * crate::config::TICK_DT, height }
+    }
+}
+
 /// Others' motion blends between updates like their position, but a height that leaps (a
 /// respawn, a waygate) is taken at once.
 fn lerp_motion(start: Motion, end: Motion, t: f32) -> Motion {

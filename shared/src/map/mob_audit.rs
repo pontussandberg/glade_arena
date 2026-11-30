@@ -34,36 +34,49 @@ struct Walk {
     /// Ticks spent climbing.
     climb_ticks: u32,
     end: Vec2,
+    /// How high its feet were at the end.
+    feet: f32,
 }
 
 fn walk(map: &Map, start: Vec2, prey: Vec2, verbose: bool) -> Walk {
+    walk_up(map, start, (prey, map.height_at(prey)), verbose)
+}
+
+/// A walk after a prey with its feet `prey_feet` high: up on something, or on the ground.
+fn walk_up(map: &Map, start: Vec2, (prey, prey_feet): (Vec2, f32), verbose: bool) -> Walk {
     let field = map.flow_field([Map::center(Map::tile_of(prey))]);
     let routed = map.flow_distance(&field, start).is_some();
     let ticks = (SECONDS * TICK_HZ as f32) as u32;
     let step = SPEED * TICK_DT;
     let mut pos = start;
+    let mut feet = map.height_at(start);
     let mut pursuit = Pursuit::default();
     let mut climb_ticks = 0;
     let mut trail = Vec::new();
     for t in 0..ticks {
-        if pos.distance(prey) <= REACH && map.shot_clear((pos, map.height_at(pos)), (prey, map.height_at(prey))) {
-            return Walk { outcome: if routed { Outcome::Reached } else { Outcome::NoRoute }, routed, climb_ticks, end: pos };
+        // By a prey up on something only once it's up there with it.
+        let level = prey_feet <= map.height_at(prey) + STEP_UP || feet >= prey_feet - STEP_UP;
+        if pos.distance(prey) <= REACH && level && map.shot_clear((pos, feet), (prey, prey_feet)) {
+            return Walk { outcome: if routed { Outcome::Reached } else { Outcome::NoRoute }, routed, climb_ticks, end: pos, feet };
         }
         if t % 32 == 0 {
             trail.push(pos);
         }
-        let act = pursuit.act(map, Some(&field), pos, prey, t);
+        let act = pursuit.act(map, Some(&field), (pos, feet), (prey, prey_feet), t);
         if verbose && t % 48 == 0 {
             println!("  t={t:4} pos=({:.2},{:.2}) d={:?} act={act:?}", pos.x, pos.y, map.flow_distance(&field, pos));
         }
         match act {
-            Act::Walk(walking) => pos = walk_step(map, pos, walking, step),
-            Act::Climb(next) => {
-                pos = next;
+            Act::Walk(walking) => pos = walk_step(map, pos, feet, walking, step),
+            Act::Climb(next, up) => {
+                (pos, feet) = (next, up);
                 climb_ticks += 1;
+                continue;
             }
             Act::Idle => {}
         }
+        // On what's under it, or fallen to it.
+        feet = map.floor_at(pos, feet);
     }
     let recent = &trail[trail.len().saturating_sub(10)..];
     let spread = recent.iter().map(|p| p.distance(*recent.last().unwrap_or(&pos))).fold(0.0f32, f32::max);
@@ -74,16 +87,100 @@ fn walk(map: &Map, start: Vec2, prey: Vec2, verbose: bool) -> Walk {
         (true, false, true) => Outcome::Looped,
         (true, false, false) => Outcome::Slow,
     };
-    Walk { outcome, routed, climb_ticks, end: pos }
+    Walk { outcome, routed, climb_ticks, end: pos, feet }
+}
+
+/// The tiles with something on them a body can be up on (a roof, a wall's top, a stack of
+/// crates), and how high that is.
+fn perches(map: &Map) -> Vec<(IVec2, f32)> {
+    map.tiles()
+        .map(|(t, _)| (t, map.surface_at(Map::center(t), f32::INFINITY)))
+        .filter(|&(t, top)| top.is_finite() && !map.on_foot(Map::center(t), top))
+        .collect()
+}
+
+/// Prey up on something with no way up on foot, monsters on the ground: each walks to where it
+/// climbs from and climbs, and ends up there with its prey. `(walks, the ones that didn't)`.
+fn perch_walks(map: &Map, walks: usize, mut rnd: impl FnMut() -> f32) -> (usize, Vec<String>) {
+    let perches = perches(map);
+    let ground: Vec<IVec2> = map.tiles().filter(|(t, _)| map.walkable(*t)).map(|(t, _)| t).collect();
+    if perches.is_empty() {
+        return (0, Vec::new());
+    }
+    let mut failed = Vec::new();
+    for _ in 0..walks {
+        let (perch, top) = perches[(rnd() * perches.len() as f32) as usize];
+        let prey = Map::center(perch);
+        let start = map.stand(ground[(rnd() * ground.len() as f32) as usize]);
+        let w = walk_up(map, start, (prey, top), false);
+        if w.end.distance(prey) > REACH || w.feet < top - STEP_UP {
+            failed.push(format!("start={start} prey={prey} {top} m up: ended at {} {} m up after {} ticks of climbing", w.end, w.feet, w.climb_ticks));
+        }
+    }
+    (walks, failed)
+}
+
+fn seeded(mut seed: u64) -> impl FnMut() -> f32 {
+    move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f32 / (1u64 << 53) as f32
+    }
+}
+
+/// Run: `cargo test -p arena-shared mob_perch_audit -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn mob_perch_audit() {
+    for id in MapId::ALL {
+        let map = id.map();
+        let (walks, failed) = perch_walks(map, 150, seeded(0xC0FF_EE11_D00D_F00D));
+        println!("{id:?}: {} perches; {} of {walks} climbs ended up with the prey", perches(map).len(), walks - failed.len());
+        for line in failed.iter().take(4) {
+            println!("    {line}");
+        }
+    }
+}
+
+/// A prey up on a roof or a wall is climbed to: the monster ends standing up there by it.
+#[test]
+fn a_monster_climbs_to_prey_up_on_something() {
+    for id in MapId::ALL {
+        let (walks, failed) = perch_walks(id.map(), 6, seeded(0xC0FF_EE11_D00D_F00D));
+        assert!(failed.is_empty(), "{id:?}: {} of {walks} climbs didn't get there: {failed:?}", failed.len());
+    }
+}
+
+/// Where the water is waded, a monster's route runs through it: to a prey standing in it, and
+/// across it to one on the far bank.
+#[test]
+fn a_monster_wades_to_prey_in_the_water() {
+    let mut waded = 0;
+    for id in MapId::ALL {
+        let map = id.map();
+        let water: Vec<IVec2> = map.tiles().filter(|&(t, tile)| tile == Tile::Water && map.routable(t)).map(|(t, _)| t).collect();
+        assert_eq!(water.is_empty(), !map.wades, "{id:?}: water routed over only where it's waded");
+        let ground: Vec<IVec2> = map.tiles().filter(|(t, _)| map.walkable(*t)).map(|(t, _)| t).collect();
+        let mut rnd = seeded(0x0DDB_A11A_57EE_D5ED);
+        for _ in 0..if map.wades { 6 } else { 0 } {
+            let prey = map.stand(water[(rnd() * water.len() as f32) as usize]);
+            let start = map.stand(ground[(rnd() * ground.len() as f32) as usize]);
+            let w = walk(map, start, prey, false);
+            assert!(w.routed && w.outcome == Outcome::Reached, "{id:?}: from {start} to {prey} in the water: {:?}, ended at {}", w.outcome, w.end);
+            assert_eq!(w.climb_ticks, 0, "{id:?}: climbed on the way to prey in the water");
+            waded += 1;
+        }
+    }
+    assert!(waded > 0, "no map's water is waded");
 }
 
 /// `sim::walk_step`: straight along `dir`, else sliding along one axis.
-fn walk_step(map: &Map, pos: Vec2, dir: Vec2, step: f32) -> Vec2 {
+fn walk_step(map: &Map, pos: Vec2, feet: f32, dir: Vec2, step: f32) -> Vec2 {
     if dir == Vec2::ZERO {
         return pos;
     }
     let walk = dir * step;
-    let feet = map.height_at(pos);
     [walk, walk.with_y(0.0), walk.with_x(0.0)].into_iter().map(|s| pos + s).find(|&n| map.line_walkable_at(pos, n, feet)).unwrap_or(pos)
 }
 
@@ -102,9 +199,13 @@ fn mob_walk_audit() {
     for id in MapId::ALL {
         let map = id.map();
         let open: Vec<IVec2> = map.tiles().filter(|(t, _)| map.walkable(*t)).map(|(t, _)| t).collect();
-        let point = |rnd: &mut dyn FnMut() -> f32| {
+        // Somewhere on open ground a body fits: not in a wall's line, or a post.
+        let point = |rnd: &mut dyn FnMut() -> f32| loop {
             let t = open[(rnd() * open.len() as f32) as usize];
-            t.as_vec2() + Vec2::new(0.2 + 0.6 * rnd(), 0.2 + 0.6 * rnd())
+            let p = t.as_vec2() + Vec2::new(0.2 + 0.6 * rnd(), 0.2 + 0.6 * rnd());
+            if map.fits_on(t, p) {
+                return p;
+            }
         };
         let (mut reached, mut stalled, mut looped, mut slow, mut routed_climbs) = (0, 0, 0, 0, 0);
         let (mut no_route, mut no_route_reached) = (0, 0);

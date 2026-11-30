@@ -163,14 +163,14 @@ pub(crate) enum Deed {
     /// Gone from `from`, there at `to`, leaving `leaves` damage behind (`Trick::Blink`).
     Blink { by: By, entity: Entity, from: Vec2, to: Vec2, leaves: i32 },
     /// A step of a climb: on to `to` (`Mob::climbing`), a little at a time so it reads as climbing.
-    ClimbStep { entity: Entity, to: Vec2 },
+    ClimbStep { entity: Entity, to: Vec2, feet: f32 },
 }
 
 /// Server-only: deeds to do this tick.
 #[derive(Resource, Default)]
 pub(crate) struct Deeds(Vec<Deed>);
 
-type Prey<'w, 's> = Query<'w, 's, (&'static Pos, &'static InRoom, &'static Team), (With<PlayerId>, Without<Zombie>, Without<Untouchable>, Without<Sheltered>, InPlay)>;
+type Prey<'w, 's> = Query<'w, 's, (&'static Pos, &'static InRoom, &'static Team, &'static Motion), (With<PlayerId>, Without<Zombie>, Without<Untouchable>, Without<Sheltered>, InPlay)>;
 
 /// Each monster's think: whom it goes for, where it walks, whether it attacks, and its tricks.
 #[allow(clippy::type_complexity)]
@@ -196,7 +196,9 @@ pub(super) fn think(
         if fields.0.get(&room.key).is_some_and(|(at, ..)| now < at + FIELD_EVERY_TICKS) {
             continue;
         }
-        let mut tiles: Vec<IVec2> = prey.iter().filter(|(_, r, _)| *r == room).map(|(p, ..)| Map::tile_of(p.0)).collect();
+        // Toward the prey a route can run to: one up on something is climbed to (`Pursuit`).
+        let map = lobby.map(room);
+        let mut tiles: Vec<IVec2> = prey.iter().filter(|(p, r, _, at)| *r == room && map.on_foot(p.0, at.height)).map(|(p, ..)| Map::tile_of(p.0)).collect();
         tiles.sort_by_key(|t| (t.x, t.y));
         tiles.dedup();
         match fields.0.get_mut(&room.key) {
@@ -224,16 +226,19 @@ pub(super) fn think(
         input.fire = false;
         let target = prey
             .iter()
-            .filter(|(_, r, t)| *r == room && t.0 != ZOMBIES)
-            .map(|(p, ..)| p.0)
-            .min_by(|a, b| a.distance_squared(pos.0).total_cmp(&b.distance_squared(pos.0)));
-        let Some(target) = target else {
+            .filter(|(_, r, t, _)| *r == room && t.0 != ZOMBIES)
+            .map(|(p, .., at)| (p.0, at.height))
+            .min_by(|a, b| a.0.distance_squared(pos.0).total_cmp(&b.0.distance_squared(pos.0)));
+        let Some((target, target_feet)) = target else {
             input.move_to = None;
             continue;
         };
         let to = target - pos.0;
         let dist = to.length();
-        let sees = map.shot_clear((pos.0, map.height_at(pos.0)), (target, map.height_at(target)));
+        let sees = map.shot_clear((pos.0, motion.height), (target, target_feet));
+        // Whether a strike from where it stands would come through its prey, as high or low as
+        // that is (a shot flies up to it or down): one up on a roof isn't struck from under it.
+        let level = def.attack.kind.shot().is_some() || arena_shared::sim::swing_reaches(motion.height, target_feet, 1.0);
         // Where it can hit from: a little inside its reach, so it lands on prey that stands still.
         let reach = match def.attack.kind.shot() {
             Some(shot) => shot.edge_reach() * 0.85,
@@ -250,19 +255,17 @@ pub(super) fn think(
             mob.still = (lair, now);
             mob.pursuit = Pursuit::default();
             input.move_to = None;
-            deeds.0.push(Deed::ClimbStep { entity, to: lair });
+            deeds.0.push(Deed::ClimbStep { entity, to: lair, feet: map.height_at(lair) });
             continue;
         }
         // Its way to the prey: the route when there is one; else to the closest spot it can reach on
         // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
         let field = fields.0.get(&room.key).map(|(.., field)| field);
-        let act = mob.pursuit.act(map, field, pos.0, target, now);
-        if let Act::Climb(next) = act {
-            input.move_to = None;
-            input.walk = Vec2::ZERO;
-            deeds.0.push(Deed::ClimbStep { entity, to: next });
-            continue;
-        }
+        let act = mob.pursuit.act(map, field, (pos.0, motion.height), (target, target_feet), now);
+        let climb = match act {
+            Act::Climb(to, feet) => Some((to, feet)),
+            _ => None,
+        };
         let way = match act {
             Act::Walk(dir) => dir,
             _ => Vec2::ZERO,
@@ -274,7 +277,7 @@ pub(super) fn think(
         // Close in from its own side of the prey.
         let flanked = target + Vec2::from_angle(mob.flank) * (reach * 0.5).min(1.2);
         match mob_def.brain {
-            Brain::Chase if dist <= reach && sees => {
+            Brain::Chase if dist <= reach && sees && level => {
                 input.move_to = None;
                 input.aim = to;
                 input.fire = true;
@@ -306,6 +309,15 @@ pub(super) fn think(
         // Winding up or striking: it stands its ground.
         if input.fire {
             input.walk = Vec2::ZERO;
+        }
+        // Climbing, it does nothing on foot. One that shoots hangs where it is on the way while
+        // it has a shot; one that strikes climbs on till it stands by its prey.
+        if let Some((to, feet)) = climb {
+            input.move_to = None;
+            input.walk = Vec2::ZERO;
+            input.fire &= def.attack.kind.shot().is_some();
+            let (to, feet) = if input.fire { (pos.0, motion.height) } else { (to, feet) };
+            deeds.0.push(Deed::ClimbStep { entity, to, feet });
         }
         for (i, trick) in mob_def.tricks.iter().enumerate() {
             if now < mob.ready_at.get(i).copied().unwrap_or(0) {
@@ -479,8 +491,8 @@ pub(super) fn do_deeds(
                     arm(&mut commands, &mut pending, now, left, FxKind::Warn(FxColor::Void));
                 }
             }
-            Deed::ClimbStep { entity, to } => {
-                commands.entity(entity).try_insert(Pos(to));
+            Deed::ClimbStep { entity, to, feet } => {
+                commands.entity(entity).try_insert((Pos(to), Motion::held(feet)));
             }
             Deed::Shots { side, shots, might } => {
                 for shot in shots {

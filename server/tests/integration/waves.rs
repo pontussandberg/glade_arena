@@ -694,6 +694,59 @@ fn practice_places_three_slow_zombies() {
     assert!(nearer(&moved) < nearer(&placed), "they didn't come for us: {placed:?} -> {moved:?}");
 }
 
+/// A monster whose prey is up on something with no way up on foot climbs to it: up the face of
+/// it, its feet rising, till it stands up there by its prey.
+#[test]
+fn a_monster_climbs_to_prey_up_on_a_roof() {
+    use arena_shared::map::Map;
+    let mut p = Party::new(5908, "revenant", false);
+    p.ask(RoomRequest::QuickJoin("Waves 3".into()));
+    p.until(Duration::from_secs(10), "in the run", |p| p.satchel().is_some_and(|s| s.gold > 0));
+    let map = p.room().expect("in a room").map.map();
+    // Somewhere to be up on, out of a monster's reach from the ground, with open ground by it
+    // for the monster.
+    let (perch, top, ground) = map
+        .tiles()
+        .filter_map(|(t, _)| {
+            let perch = Map::center(t);
+            let top = map.surface_at(perch, f32::INFINITY);
+            let high = top.is_finite() && top > map.height_at(perch) + 3.0 && !map.on_foot(perch, top);
+            let ground = map.nearest_walkable(t, 3).map(Map::center)?;
+            high.then_some((perch, top, ground))
+        })
+        .next()
+        .expect("something to be up on");
+    p.ask(RoomRequest::Ready(true));
+    let monsters = |p: &mut Party| {
+        let world = p.server.world_mut();
+        world.query::<(Entity, &Team, &Health)>().iter(world).filter(|(_, t, h)| t.0 == ZOMBIES && h.alive()).map(|(e, ..)| e).collect::<Vec<_>>()
+    };
+    p.until(Duration::from_secs(40), "a monster about", |p| !monsters(p).is_empty());
+    let monster = monsters(&mut p)[0];
+    p.server.world_mut().entity_mut(monster).get_mut::<Pos>().unwrap().0 = ground;
+    // Us up there, out of harm's way; the rest of the wave held where it is.
+    let hold = |p: &mut Party| {
+        for other in monsters(p).into_iter().filter(|other| *other != monster) {
+            p.server.world_mut().entity_mut(other).get_mut::<Chilled>().unwrap().rooted = Span { from: 0, until: u32::MAX };
+        }
+        let world = p.server.world_mut();
+        for (id, mut pos, mut motion, mut health, max) in world.query::<(&PlayerId, &mut Pos, &mut Motion, &mut Health, &MaxHealth)>().iter_mut(world) {
+            if id.0 == peer(1) {
+                (pos.0, *motion, health.0) = (perch, Motion { height: top, ..default() }, max.0);
+            }
+        }
+    };
+    let mut on_the_face = false;
+    p.until(Duration::from_secs(30), "the monster up there with us", |p| {
+        hold(p);
+        let world = p.server.world();
+        let (Some(at), Some(motion)) = (world.get::<Pos>(monster), world.get::<Motion>(monster)) else { panic!("the monster gone") };
+        on_the_face |= motion.height > map.height_at(at.0) + 0.5 && motion.height < top - 0.5;
+        at.0.distance(perch) <= 1.2 && motion.height >= top - 0.45
+    });
+    assert!(on_the_face, "it got up there without climbing the face of it");
+}
+
 /// Practice's horde: fifty slow zombies at once, in rows where asked, none on top of another nor
 /// of us; another asked for there goes round the first.
 #[test]
