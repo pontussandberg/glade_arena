@@ -724,6 +724,30 @@ fn practice_places_a_horde_of_slow_zombies() {
     assert!(placed.iter().all(|z| z.distance(me) > 0.5), "one on top of us: {placed:?}");
 }
 
+/// Practice places no more zombies than a room holds: two hordes asked for one after the other
+/// come to the most there may be, the second cut short, and none come of a third.
+#[test]
+fn practice_places_no_more_zombies_than_a_room_holds() {
+    let mut p = Party::new(5852, "revenant", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && player::<Health>(&mut p.server, 1).is_some());
+    let shop = MapId::Crossing.map().shop.unwrap();
+    let me = open_near(MapId::Crossing, shop + Vec2::new(-1.0, 0.0));
+    let at = open_near(MapId::Crossing, me + Vec2::new(0.0, -12.0));
+    place(&mut p.server, 1, me);
+    let zombies = |p: &mut Party| {
+        let world = p.server.world_mut();
+        world.query::<&Team>().iter(world).filter(|t| t.0 == ZOMBIES).count()
+    };
+    p.ask(RoomRequest::PlaceZombies { at, count: 120 });
+    p.ask(RoomRequest::PlaceZombies { at, count: 120 });
+    p.until(Duration::from_secs(5), "a room's worth of zombies", |p| zombies(p) == 200);
+    p.ask(RoomRequest::PlaceZombies { at, count: 10 });
+    let end = Instant::now() + Duration::from_millis(500);
+    p.until(Duration::from_secs(2), "a while gone by", |_| Instant::now() >= end);
+    assert_eq!(zombies(&mut p), 200, "more than a room holds");
+}
+
 /// In practice the shop sets our attack speed: an attack started after starts that much faster
 /// (`Swing::haste`), within its bounds.
 #[test]

@@ -54,9 +54,10 @@ pub(super) fn use_abilities(
                 hits.0 = dash.started_at;
                 hits.1.clear();
             }
-            // From where it stood a tick ago, unless that's further off than a dash goes (it
-            // was put somewhere since): then only where it is.
-            let from = hits.2.filter(|from| from.distance(pos.0) <= dash.length + PLAYER_RADIUS).unwrap_or(pos.0);
+            // From where it stood a tick ago, unless that's further off than this tick's step
+            // took it (it was put somewhere since: a gate, a shove): then only where it is.
+            let stepped = motion.along.length() * TICK_DT;
+            let from = hits.2.filter(|from| from.distance(pos.0) <= stepped + PLAYER_RADIUS).unwrap_or(pos.0);
             hit_foes(&mut commands, &mut log, now.0, &mut targets, with, (side, Source::Ability(dash.slot)), blow, |target, body| {
                 let fresh = !hits.1.contains(&target) && dash::cuts(map, (from, pos.0, dash.dir, motion.height), body);
                 if fresh {

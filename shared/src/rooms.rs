@@ -115,15 +115,47 @@ impl HighScore {
 /// in it (`unseen`), and no start a spreadsheet would read as a formula (the file is a CSV).
 /// `None` if nothing is left.
 pub fn clean_score_name(name: &str) -> Option<String> {
-    let clean: String = name.chars().filter(|c| !c.is_control() && !unseen(*c) && *c != ';').take(SCORE_NAME_MAX).collect();
-    let clean = clean.trim().trim_start_matches(['=', '+', '-', '@']).trim();
+    let clean: String = score_name_chars(name).take(SCORE_NAME_MAX).collect();
+    let clean = clean.trim_end();
     (!clean.is_empty()).then(|| clean.to_string())
 }
 
+/// A name already on the leaderboards, kept from before `clean_score_name` filtered all it does
+/// now, made as fit to show and to keep, but not cut short (a guest's own name can be longer). As
+/// it was if nothing would be left.
+pub fn kept_score_name(name: &str) -> String {
+    let clean: String = score_name_chars(name).collect();
+    match clean.trim_end() {
+        "" => name.to_string(),
+        clean => clean.to_string(),
+    }
+}
+
+/// What of a leaderboard name may be shown and kept: printable, nothing `unseen`, and no `;` (it
+/// parts the party in the file). A formula's start is dropped with the spaces among it ("- =x").
+fn score_name_chars(name: &str) -> impl Iterator<Item = char> + '_ {
+    name.chars()
+        .filter(|c| !c.is_control() && !unseen(*c) && *c != ';')
+        .skip_while(|c| c.is_whitespace() || matches!(c, '=' | '+' | '-' | '@'))
+}
+
 /// Characters that take no room but change how the text round them reads: marks that set its
-/// direction or override it, joiners and zero-width spaces, the byte-order mark.
+/// direction or override it, joiners and zero-width spaces, line and paragraph separators, soft
+/// hyphens and other invisible format marks, the byte-order mark, tags.
 fn unseen(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
 }
 
 /// What a leaderboard for `size` fighters is called.
@@ -483,9 +515,14 @@ mod tests {
         assert_eq!(clean_score_name("  Ketil  "), Some("Ketil".into()));
         assert_eq!(clean_score_name("=SUM(A1)"), Some("SUM(A1)".into()));
         assert_eq!(clean_score_name(" +-@ Astrid"), Some("Astrid".into()));
+        assert_eq!(clean_score_name("- =SUM(A1)"), Some("SUM(A1)".into()), "spaces among the start");
+        assert_eq!(clean_score_name("A\u{061C}\u{2028}dmin"), Some("Admin".into()));
         assert_eq!(clean_score_name("A\u{202E}dmin"), Some("Admin".into()), "a mark that turns the text round");
         assert_eq!(clean_score_name("\u{200B}=\u{FEFF}"), None);
         assert_eq!(clean_score_name("Half-dan"), Some("Half-dan".into()), "only at the start");
+        // One kept from before: the same, uncut.
+        assert_eq!(kept_score_name("=Thorstein\u{202E} Ragnarsdottir"), "Thorstein Ragnarsdottir");
+        assert_eq!(kept_score_name("=="), "==");
     }
 
     #[test]
