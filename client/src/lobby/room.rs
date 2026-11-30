@@ -291,13 +291,13 @@ pub(super) fn show_status(
     mut status: Single<&mut Text, With<Status>>,
 ) {
     let Ok((connected, disconnected)) = client.single() else { return };
-    let text = match (connected, disconnected) {
+    let text = match (connected, disconnected, &turned_away.0) {
         // Turned away by the server (as we came back to it): its reason, and no trying again.
-        _ if turned_away.0.is_some() => turned_away.0.clone().unwrap_or_default(),
-        (true, _) => notice.0.clone().unwrap_or_default(),
+        (_, _, Some(why)) => why.clone(),
+        (true, _, None) => notice.0.clone().unwrap_or_default(),
         // We'd reached it to be in a room, so it's tried again by itself for a while (`connect_again`).
-        (false, true) => "Cut off from the server: trying again. Reload if it doesn't come back".to_string(),
-        (false, false) => "Connecting...".to_string(),
+        (false, true, None) => "Cut off from the server: trying again. Reload if it doesn't come back".to_string(),
+        (false, false, None) => "Connecting...".to_string(),
     };
     if status.0 != text {
         status.0 = text;
