@@ -1515,15 +1515,17 @@ fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result
         return Err("The shop is open while a match is on");
     }
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
+    let fighter = lobby.fighter(link);
     // Not from the lobby, with their fighter left standing by the merchant.
-    let (pos, class) = ctx.fighter_of(lobby.fighter(link)).filter(|_| lobby.playing(link)).ok_or("You're not in the arena")?;
-    // The map changed in this very frame: the world doesn't show its fighters waiting to be
-    // placed yet (that's a command, done after the requests).
-    if room.moved_at == Some(ctx.time.elapsed()) || lobby.fighter(link).is_some_and(|fighter| ctx.unplaced.contains(fighter)) {
-        return Err("You've only just got here");
-    }
-    if ctx.fallen(lobby.fighter(link)) {
+    let (pos, class) = ctx.fighter_of(fighter).filter(|_| lobby.playing(link)).ok_or("You're not in the arena")?;
+    if ctx.fallen(fighter) {
         return Err("You can't trade while you're out of the fight");
+    }
+    // Not placed yet: spawned earlier this frame (a class picked), it stands where it was
+    // spawned. Or the map changed in this very frame, and the world doesn't show its fighters
+    // waiting yet (that's a command, done after the requests).
+    if room.moved_at == Some(ctx.time.elapsed()) || fighter.is_some_and(|fighter| ctx.unplaced.contains(fighter)) {
+        return Err("You've only just got here");
     }
     if pos.distance(shop) > SHOP_RADIUS + 0.5 {
         return Err("Walk up to the merchant to trade");
