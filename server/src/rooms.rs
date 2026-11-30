@@ -317,9 +317,11 @@ impl Lobby {
         self.rooms.get(&room.key).map_or(MapId::default(), |r| r.map)
     }
 
-    /// Whether no one is connected (as a guest) at all.
-    pub(crate) fn no_one_here(&self) -> bool {
-        self.guests.is_empty()
+    /// Whether no guest is in a room, so no game would be cut off. Those out in the server
+    /// browser don't count: nothing takes them out for idling, so one tab left open would
+    /// otherwise never let it come true.
+    pub(crate) fn no_one_in_a_room(&self) -> bool {
+        self.guests.values().all(|guest| guest.room.is_none())
     }
 
     /// Whether `link` is in the arena playing (not out in their room's lobby, their fighter
