@@ -829,7 +829,7 @@ impl Map {
     /// Whether tile `t` is ground nothing stands on at any height: neither open ground, nor
     /// something stood on as its own colliders (a wall, a boulder, a tree), nor water that's
     /// waded (`wades`). Water, a chasm, the forest.
-    fn unstandable(&self, t: IVec2) -> bool {
+    pub fn unstandable(&self, t: IVec2) -> bool {
         let tile = self.get(t);
         !tile.walkable() && !tile.stands_as_colliders() && !(self.wades && tile == Tile::Water)
     }
@@ -1280,21 +1280,10 @@ impl Map {
         let mut seen = vec![false; self.tiles.len()];
         seen[start_i] = true;
         let mut queue = std::collections::VecDeque::from([start]);
-        let (mut best, mut best_open, mut best_clear): (Option<(f32, IVec2)>, Option<(f32, IVec2)>, Option<(f32, IVec2)>) = (None, None, None);
-        let open_above = |t: IVec2| self.on_foot(self.stand(t), self.surface_at(self.stand(t), f32::INFINITY));
+        // Everywhere it can get to, in the order it's reached, and how far each is from the prey.
+        let mut reached = Vec::new();
         while let Some(at) = queue.pop_front() {
-            let d = Map::center(at).distance_squared(prey);
-            if best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, at));
-            }
-            // Only what would be the nearest yet is looked at closer.
-            let open = (best_open.is_none_or(|(bd, _)| d < bd) || best_clear.is_none_or(|(bd, _)| d < bd)) && open_above(at);
-            if open && best_open.is_none_or(|(bd, _)| d < bd) {
-                best_open = Some((d, at));
-            }
-            if open && best_clear.is_none_or(|(bd, _)| d < bd) && !self.crosses_unstandable(self.stand(at), prey) {
-                best_clear = Some((d, at));
-            }
+            reached.push((Map::center(at).distance_squared(prey), at));
             for (next, _) in self.steps(at, true) {
                 if let Some(j) = self.index(next).filter(|&j| !seen[j]) {
                     seen[j] = true;
@@ -1302,7 +1291,23 @@ impl Map {
                 }
             }
         }
-        best_clear.or(best_open).or(best).map(|(_, t)| self.stand(t))
+        // Nearest first; of those as near, the one reached first (a stable sort).
+        reached.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        let open_above = |t: IVec2| self.on_foot(self.stand(t), self.surface_at(self.stand(t), f32::INFINITY));
+        // A prey over such ground itself has no spot whose line keeps off it.
+        let clear_any = !self.unstandable(Map::tile_of(prey));
+        let mut best_open = None;
+        for &(_, at) in &reached {
+            if !open_above(at) {
+                continue;
+            }
+            best_open.get_or_insert(at);
+            if !clear_any || !self.crosses_unstandable(self.stand(at), prey) {
+                // The nearest open spot with a clear line; or, with none to be had, the nearest open one.
+                return Some(self.stand(at));
+            }
+        }
+        best_open.or(reached.first().map(|&(_, t)| t)).map(|t| self.stand(t))
     }
 
     /// How a walker steers toward `goal` on its way (a monster's `brain::steer`): straight at it on a
@@ -1557,6 +1562,14 @@ impl Pursuit {
             // heights, so it never comes right under one).
             if (dist <= PURSUIT_REACH && feet < level) || blocked(feet) {
                 return Act::Climb(pos, feet + step);
+            }
+            // Never on out over ground nothing stands on (`Map::unstandable`: a chasm, deep water,
+            // the forest) while higher than where its prey stands, as it would then come down,
+            // into it; lower, on its way up, it keeps its height on across. After a prey leaping
+            // a chasm, or one gone on across it, it holds where it is, stood on something or on
+            // the face of what it climbs, till its prey is somewhere it gets to without.
+            if feet > level && map.unstandable(Map::tile_of(next)) && !map.unstandable(Map::tile_of(pos)) {
+                return if stands { Act::Idle } else { Act::Climb(pos, feet) };
             }
             // Over it, and down again no sooner than it's past it; and never down while it's
             // still below where its prey stands (what it has climbed, it keeps: shoved off the

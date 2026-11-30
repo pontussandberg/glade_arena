@@ -205,6 +205,37 @@ fn a_climb_starts_where_its_line_keeps_off_chasms() {
     assert!(round > 0, "nowhere is the nearest spot's line over a chasm: nothing walked round");
 }
 
+/// A prey in the air over a chasm, leaping it, has no spot whose line keeps off it, and isn't
+/// climbed out after: a monster on the lip beside it, with no route to it, keeps off the chasm
+/// till it lands.
+#[test]
+fn a_monster_keeps_off_a_chasm_its_prey_leaps() {
+    let map = MapId::Gorge.map();
+    let mut leaps = 0;
+    for (t, _) in map.tiles().filter(|&(_, tile)| tile == Tile::Chasm) {
+        let Some(lip) = STEPS.iter().map(|d| t + *d).find(|n| map.routable(*n)) else { continue };
+        let prey = Map::center(t);
+        let prey_feet = (map.relief)(prey) + 1.0;
+        let (mut pos, mut feet) = (map.stand(lip), map.height_at(map.stand(lip)));
+        let mut pursuit = Pursuit::default();
+        for now in 0..TICK_HZ as u32 {
+            // As `walk_up` applies it: a climb's step as it is, anything else down on what's under it.
+            match pursuit.act(map, None, (pos, feet), (prey, prey_feet), now) {
+                Act::Climb(next, up) => (pos, feet) = (next, up),
+                act => {
+                    if let Act::Walk(walking) = act {
+                        pos = walk_step(map, pos, feet, walking, SPEED * TICK_DT);
+                    }
+                    feet = map.floor_at(pos, feet);
+                }
+            }
+            assert!(!map.unstandable(Map::tile_of(pos)), "from {lip} after {prey} over the chasm, it went out over it to {pos}");
+        }
+        leaps += 1;
+    }
+    assert!(leaps > 0, "no chasm with ground beside it");
+}
+
 /// Where the water is waded, a monster's route runs through it: to a prey standing in it, and
 /// across it to one on the far bank.
 #[test]

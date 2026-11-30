@@ -345,9 +345,11 @@ pub(super) fn think(
         // Stuck (`STUCK_TICKS`): to the lair nearest its prey, to come at it afresh from there.
         // Standing in reach of prey it can see, and strike as high or low as it is, is fighting,
         // not being stuck, and so is having a way to it (`no_way`): the clock starts again. Under
-        // prey up on a roof, with no way up, it isn't.
+        // prey up on a roof, with no way up, it isn't. Nor is waiting for prey in the air over
+        // ground nothing stands on (leaping a chasm) to land, which it doesn't climb out after.
         let fights = dist <= reach && sees && level;
-        if fights || !no_way(act, mob.pursuit.fell(), mob.heading, |dir| map.step_clear(pos.0, dir, def.move_speed * TICK_DT)) {
+        let leaps = map.unstandable(Map::tile_of(target));
+        if fights || leaps || !no_way(act, mob.pursuit.fell(), mob.heading, |dir| map.step_clear(pos.0, dir, def.move_speed * TICK_DT)) {
             mob.no_way_since = now;
         } else if now.saturating_sub(mob.no_way_since) >= STUCK_TICKS
             && let Some(lair) = (if map.lairs.is_empty() { &map.spawn_points } else { &map.lairs })
