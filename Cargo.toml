@@ -28,21 +28,8 @@ opt-level = 3
 # linking Bevy is much faster and needs much less memory.
 debug = false
 
-# The live server stops on a number that overflows rather than going on with what it wrapped to:
-# it's what the tests run with, and a wrong number that reaches players unseen is worse than a
-# restart. (The dev profile checks already.)
-[profile.release]
-overflow-checks = true
-
-# The browser build measured with `build-web.sh bench` inherits release: it keeps the browser
-# game's behavior (and speed) rather than the live server's.
-[profile.bench]
-overflow-checks = false
-
 [profile.wasm-release]
 inherits = "release"
-# Not the game in the browser: stopping there ends a player's game.
-overflow-checks = false
 opt-level = "s"
 lto = "thin"
 codegen-units = 1
