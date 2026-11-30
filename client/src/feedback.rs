@@ -3,8 +3,9 @@
 //! with the bar popping on a crit), our own health bar low on the screen instead, our stamina
 //! along its top with what it just spent lingering the same way, a
 //! damage number when one takes damage (as big as the blow,
-//! thrown up and falling; a crit's bigger and golden), a green number when one is healed, and
-//! dead fighters disappearing until they respawn.
+//! thrown up and falling; a crit's bigger and golden; what we take ourselves is a number in our
+//! own bar instead, where the health went, its frame flashing on a crit), a green number when
+//! one is healed, and dead fighters disappearing until they respawn.
 
 use arena_shared::config::TICK_HZ;
 use arena_shared::protocol::*;
@@ -29,6 +30,7 @@ pub struct FeedbackPlugin;
 impl Plugin for FeedbackPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::rects::RectsPlugin);
+        app.init_resource::<BarHits>();
         app.add_systems(Startup, spawn_world_ui);
         app.add_systems(
             Update,
@@ -39,6 +41,7 @@ impl Plugin for FeedbackPlugin {
                 hide_the_dead,
                 spawn_damage_numbers,
                 float_damage_numbers.in_set(CameraPlaced).after(draw_bars).run_if(in_state(Screen::InGame)),
+                show_bar_hits.after(spawn_damage_numbers).run_if(in_state(Screen::InGame)),
             ),
         );
     }
@@ -90,6 +93,16 @@ const TRAIL_DRAIN: f32 = 10.0;
 const CRIT_TRAIL_HOLD: f32 = 0.6;
 const CRIT_BAR_POP: f32 = 0.15;
 const CRIT_BAR_POP_SECONDS: f32 = 0.15;
+/// What we take ourselves shows as a number in our own health bar (`BarHits`): its text size in
+/// pixels (plain, and a crit's), how far it keeps from the fill's end and from the bar's own
+/// (pixels), and how long it takes to fade out once the trail under it lets go. A crit on us
+/// flashes our bar's frame flame-gold for `CRIT_FLASH_SECONDS`, a rim that much wider (pixels)
+/// flashing around it.
+const BAR_NUMBER_SIZE: (f32, f32) = (20.0, 27.0);
+const BAR_NUMBER_GAP: f32 = 5.0;
+const BAR_NUMBER_FADE: f32 = 0.45;
+const CRIT_FLASH_SECONDS: f32 = 0.4;
+const CRIT_FLASH_RIM: f32 = 2.0;
 /// Damage under this doesn't flinch the body (`rig::HitSquash`) or spark: a damage-over-time
 /// pulse counts, but only a real blow rocks the figure.
 const SQUASH_DAMAGE: i32 = 4;
@@ -213,6 +226,53 @@ struct ShownHealth(i32);
 #[derive(Component)]
 struct ShownHits(u32);
 
+/// What we just took, shown as one number in our own health bar (`show_bar_hits`): how much it
+/// adds up to, whether a crit is in it, and when the last of it landed.
+#[derive(Resource, Default)]
+struct BarHits {
+    amount: i32,
+    crit: bool,
+    at: f32,
+}
+
+impl BarHits {
+    /// How long the trail under the number holds (`update_trail`): what lands on us meanwhile
+    /// adds to the number, and then it fades.
+    fn hold(&self) -> f32 {
+        if self.crit { CRIT_TRAIL_HOLD } else { TRAIL_HOLD }
+    }
+
+    /// A hit on us at `now`: added to the number while it holds, so a flurry reads as one (a
+    /// crit among it making it a crit's), or a number of its own once the last is fading.
+    fn take(&mut self, amount: i32, crit: bool, now: f32) {
+        if now - self.at >= self.hold() {
+            (self.amount, self.crit) = (0, false);
+        }
+        self.amount += amount;
+        self.crit |= crit;
+        self.at = now;
+    }
+
+    /// How solid the number is at `now`: whole while it holds, then fading out (`BAR_NUMBER_FADE`).
+    fn alpha(&self, now: f32) -> f32 {
+        if self.amount == 0 {
+            return 0.0;
+        }
+        (1.0 - (now - self.at - self.hold()) / BAR_NUMBER_FADE).clamp(0.0, 1.0)
+    }
+}
+
+/// How far from a health bar's left end (pixels) a number `text` wide starts in a bar `width`
+/// wide that is `health` full: just right of the fill's end, where the health it tells of
+/// went, but never off the bar's own end.
+fn bar_number_left(health: f32, text: f32, width: f32) -> f32 {
+    (width * health.clamp(0.0, 1.0) + BAR_NUMBER_GAP).min(width - text - BAR_NUMBER_GAP).max(BAR_NUMBER_GAP)
+}
+
+/// The number in our own health bar (`BarHits`): one text, there from the start.
+#[derive(Component)]
+struct BarHitNumber;
+
 /// A damage number thrown up from over `player`'s health bar, from `born` for `lasts` seconds.
 #[derive(Component)]
 struct DamageNumber {
@@ -237,11 +297,19 @@ struct DamageNumber {
 struct WorldUi;
 
 fn spawn_world_ui(mut commands: Commands) {
-    commands.spawn((
-        WorldUi,
-        GameUi,
-        Node { position_type: PositionType::Absolute, width: percent(100.0), height: percent(100.0), ..default() },
-    ));
+    commands
+        .spawn((
+            WorldUi,
+            GameUi,
+            Node { position_type: PositionType::Absolute, width: percent(100.0), height: percent(100.0), ..default() },
+        ))
+        .with_child((
+            BarHitNumber,
+            ui_text("", BAR_NUMBER_SIZE.0, palette::ENEMY),
+            TextShadow { offset: Vec2::splat(1.5), color: palette::ui::PANEL },
+            Node { position_type: PositionType::Absolute, ..default() },
+            Visibility::Hidden,
+        ));
 }
 
 /// Each fighter gets its bars once it has a body. The shopkeeper has none: no one can hurt them.
@@ -339,6 +407,8 @@ struct Bar {
     trail: f32,
     fill_color: LinearRgba,
     trail_color: LinearRgba,
+    /// How much of a crit's flash is on its frame (ours alone flashes).
+    flash: f32,
     per_tick: i32,
     max_hp: i32,
     cast: Option<f32>,
@@ -366,7 +436,8 @@ fn hud_bar_middle(view: Vec2) -> Vec2 {
 /// Bevy go over every one of them every frame. None while a wall, a roof or a hill is between
 /// the camera and them (`Map::sight_meets`), nor while they're dead, nor outside the arena
 /// (`WorldUi` hidden). The cast bar goes by `AttackClock`. Our own aren't over our head: they're
-/// drawn low on the screen instead (`hud_bar_middle`), in every view, bigger, and over the rest.
+/// drawn low on the screen instead (`hud_bar_middle`), in every view, bigger, and over the rest;
+/// a crit on us flashes their frame where another's bar pops.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn draw_bars(
     time: Res<Time>,
@@ -413,10 +484,11 @@ fn draw_bars(
             (lift.0, sight.0) = (None, None);
             continue;
         }
-        let bar = |middle: Vec2, size: Vec2, pop: f32| Bar {
+        let bar = |middle: Vec2, size: Vec2, pop: f32, flash: f32| Bar {
             middle,
             size,
             pop,
+            flash,
             health: health_fraction,
             trail: trail.fraction,
             // Ours in a color of its own, whoever else's goes by who they are to us.
@@ -433,7 +505,8 @@ fn draw_bars(
         // Ours on the screen, over the item bar, drawn last, over every other.
         if is_me {
             if let Some(middle) = camera.logical_viewport_size().map(hud_bar_middle) {
-                shown.push((0.0, bar(middle, HUD_BAR_SIZE, 1.0)));
+                let flash = if trail.crit_at > 0.0 { (1.0 - (now - trail.crit_at) / CRIT_FLASH_SECONDS).max(0.0) } else { 0.0 };
+                shown.push((0.0, bar(middle, HUD_BAR_SIZE, 1.0, flash)));
             }
             continue;
         }
@@ -462,7 +535,7 @@ fn draw_bars(
         });
         if !hidden && let Ok(middle) = camera.world_to_viewport(camera_transform, over) {
             let pop = 1.0 + CRIT_BAR_POP * (1.0 - (now - trail.crit_at) / CRIT_BAR_POP_SECONDS).max(0.0).powi(2);
-            shown.push((eye.distance(over), bar(middle, bar_size(*class, elite), pop)));
+            shown.push((eye.distance(over), bar(middle, bar_size(*class, elite), pop, 0.0)));
         }
     }
     shown.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -491,6 +564,7 @@ struct BarInks {
     mark: LinearRgba,
     cast: LinearRgba,
     stamina: LinearRgba,
+    crit: LinearRgba,
 }
 
 impl BarInks {
@@ -501,6 +575,7 @@ impl BarInks {
             mark: palette::ui::PANEL.with_alpha(0.85).into(),
             cast: palette::SUN.into(),
             stamina: STAMINA_INK.into(),
+            crit: palette::TORCH_FLAME.into(),
         }
     }
 }
@@ -516,13 +591,22 @@ fn draw_bar(rects: &mut Rects, bar: &Bar, inks: &BarInks, scale: f32) {
         let (from, to) = (at(from), at(to));
         rects.push((from.x, from.y), (to.x, to.y), color);
     };
+    // A crit's flash: a rim around the bars, stamina's and all, fading, and their frames in its
+    // color, going back to their own.
+    let border = if bar.flash > 0.0 {
+        let top = bar.stamina.as_ref().map_or(0.0, |stamina| 1.0 - stamina.height);
+        rect(Vec2::new(0.0, top) - CRIT_FLASH_RIM, bar.size + CRIT_FLASH_RIM, inks.crit.with_alpha(bar.flash));
+        inks.border.mix(&inks.crit, bar.flash)
+    } else {
+        inks.border
+    };
     // A frame: see-through inside, its border solid.
     let frame = |rect: &mut dyn FnMut(Vec2, Vec2, LinearRgba), from: Vec2, to: Vec2| {
         rect(from + 1.0, to - 1.0, inks.inside);
-        rect(from, Vec2::new(to.x, from.y + 1.0), inks.border);
-        rect(Vec2::new(from.x, to.y - 1.0), to, inks.border);
-        rect(Vec2::new(from.x, from.y + 1.0), Vec2::new(from.x + 1.0, to.y - 1.0), inks.border);
-        rect(Vec2::new(to.x - 1.0, from.y + 1.0), Vec2::new(to.x, to.y - 1.0), inks.border);
+        rect(from, Vec2::new(to.x, from.y + 1.0), border);
+        rect(Vec2::new(from.x, to.y - 1.0), to, border);
+        rect(Vec2::new(from.x, from.y + 1.0), Vec2::new(from.x + 1.0, to.y - 1.0), border);
+        rect(Vec2::new(to.x - 1.0, from.y + 1.0), Vec2::new(to.x, to.y - 1.0), border);
     };
     frame(&mut rect, Vec2::ZERO, bar.size);
     let inside = bar.size - 2.0;
@@ -643,8 +727,9 @@ fn hide_the_dead(
 
 /// A number for each new hit in a fighter's `RecentHits` (server-confirmed). The hits already
 /// there when we first see a fighter are only noted. Each is as big as the blow
-/// (`number_scale`), thrown off a little to a side picked at random (`number_throw`). Damage to us is in our
-/// enemies' red; a crit is bigger, flame-gold, and ends in "!". A heal is a green "+".
+/// (`number_scale`), thrown off a little to a side picked at random (`number_throw`). A crit is
+/// bigger, flame-gold, and ends in "!". A heal is a green "+". Damage to us isn't thrown up: it's
+/// the number in our own bar (`BarHits`).
 fn spawn_damage_numbers(
     mut commands: Commands,
     time: Res<Time>,
@@ -654,6 +739,7 @@ fn spawn_damage_numbers(
     me: Query<(&Pos, &PlayerId), With<Me>>,
     mut players: Query<(Entity, &RecentHits, &Pos, Option<&mut ShownHits>, Has<Me>), Changed<RecentHits>>,
     mut numbers: Query<(&mut DamageNumber, &mut Text)>,
+    mut bar_hits: ResMut<BarHits>,
     // When a heal last chimed, and a blow last slapped.
     mut chimed: Local<f32>,
     mut slapped: Local<f32>,
@@ -693,6 +779,15 @@ fn spawn_damage_numbers(
         let mut plain_shown = merged;
         for (i, hit) in new.iter().enumerate() {
             let mut hit = *hit;
+            if is_me && hit.kind != HitKind::Heal {
+                // In our own bar, and its trail a crit's (`CritAt`); a crit on us already
+                // shakes through react_to_hits.
+                bar_hits.take(hit.amount, hit.kind == HitKind::Crit, now);
+                if hit.kind == HitKind::Crit {
+                    commands.entity(player).insert(CritAt(now));
+                }
+                continue;
+            }
             if hit.kind == HitKind::Damage {
                 if std::mem::replace(&mut plain_shown, true) {
                     continue;
@@ -719,11 +814,10 @@ fn spawn_damage_numbers(
                 *chimed = now;
                 sounds.push(Sfx::Heal, 0.5);
             }
-            let (text, color) = match (hit.kind, is_me) {
-                (HitKind::Heal, _) => (format!("+{}", hit.amount), palette::HEAL),
-                (HitKind::Crit, _) => (format!("{}!", hit.amount), palette::TORCH_FLAME),
-                (HitKind::Damage, true) => (hit.amount.to_string(), palette::ENEMY),
-                (HitKind::Damage, false) => (hit.amount.to_string(), palette::SUN),
+            let (text, color) = match hit.kind {
+                HitKind::Heal => (format!("+{}", hit.amount), palette::HEAL),
+                HitKind::Crit => (format!("{}!", hit.amount), palette::TORCH_FLAME),
+                HitKind::Damage => (hit.amount.to_string(), palette::SUN),
             };
             let throw = number_throw(hit.seq);
             // Alternate sides from the second on, so numbers landing together don't overlap.
@@ -740,6 +834,44 @@ fn spawn_damage_numbers(
             ));
         }
     }
+}
+
+/// What we just took (`BarHits`) as a number in our own health bar, over the trail of the
+/// health it tells of (`bar_number_left`): in our enemies' red, a crit's bigger, flame-gold and
+/// ending in "!". Fading out once the trail lets go, and gone with our bar while we're down. The
+/// text is only written when what it says changes; where it is and how solid are its
+/// `UiTransform` and color, which don't make Bevy lay out the UI again.
+#[allow(clippy::type_complexity)]
+fn show_bar_hits(
+    time: Res<Time>,
+    hits: Res<BarHits>,
+    camera: Single<&Camera, With<crate::camera::CameraRig>>,
+    me: Query<(&Health, Option<&MaxHealth>, &ClassId), With<Me>>,
+    number: Single<(&mut Text, &mut TextFont, &mut TextColor, &ComputedNode, &mut UiTransform, &mut Visibility), With<BarHitNumber>>,
+) {
+    let (mut text, mut font, mut color, computed, mut transform, mut visibility) = number.into_inner();
+    let alpha = hits.alpha(time.elapsed_secs());
+    let ours = me.single().ok().filter(|(health, ..)| health.alive() && alpha > 0.0).zip(camera.logical_viewport_size());
+    visibility.set_if_neq(shown(ours.is_some()));
+    let Some(((health, max, class), view)) = ours else { return };
+    let says = if hits.crit { format!("-{}!", hits.amount) } else { format!("-{}", hits.amount) };
+    if text.0 != says {
+        text.0 = says;
+    }
+    let size = FontSize::Px(if hits.crit { BAR_NUMBER_SIZE.1 } else { BAR_NUMBER_SIZE.0 });
+    if font.font_size != size {
+        font.font_size = size;
+    }
+    let ink = if hits.crit { palette::TORCH_FLAME } else { palette::ENEMY }.with_alpha(alpha);
+    if color.0 != ink {
+        color.0 = ink;
+    }
+    let size = computed.size() * computed.inverse_scale_factor();
+    let inside = HUD_BAR_SIZE - 2.0;
+    let fraction = health.0 as f32 / max.map_or(class.def().max_hp, |max| max.0) as f32;
+    let middle = hud_bar_middle(view);
+    let left = middle.x - inside.x / 2.0 + bar_number_left(fraction, size.x, inside.x);
+    transform.set_if_neq(UiTransform { translation: Val2::px(left.round(), (middle.y - size.y / 2.0).round()), ..default() });
 }
 
 /// Damage numbers follow their fighter's health bar (where `draw_bars` hangs it, `BarAt`: over
@@ -886,6 +1018,40 @@ mod tests {
         let run = trailed(2.0, 0.0, |at| 1.0 - at.min(0.5) * 0.1);
         assert_eq!(run.iter().find(|(at, ..)| *at >= 0.5 + TRAIL_HOLD - 0.03).unwrap().2, 1.0);
         assert_eq!(run.last().unwrap().2, 0.95);
+    }
+
+    #[test]
+    fn hits_close_together_add_up_into_one_number_in_our_bar() {
+        let mut hits = BarHits::default();
+        assert_eq!(hits.alpha(5.0), 0.0, "a number with nothing taken");
+        hits.take(12, false, 10.0);
+        hits.take(7, false, 10.0 + TRAIL_HOLD * 0.5);
+        assert_eq!((hits.amount, hits.crit), (19, false));
+        // A crit among them makes the number a crit's, and holds it as long as its trail.
+        let last = 10.0 + TRAIL_HOLD * 0.9;
+        hits.take(30, true, last);
+        assert_eq!((hits.amount, hits.crit), (49, true));
+        assert_eq!(hits.alpha(last + CRIT_TRAIL_HOLD * 0.9), 1.0);
+        let fading = hits.alpha(last + CRIT_TRAIL_HOLD + BAR_NUMBER_FADE / 2.0);
+        assert!((fading - 0.5).abs() < 1e-3, "half faded: {fading}");
+        assert_eq!(hits.alpha(last + CRIT_TRAIL_HOLD + BAR_NUMBER_FADE), 0.0);
+        // Once it's fading, the next hit is a number of its own.
+        hits.take(5, false, last + CRIT_TRAIL_HOLD + 0.01);
+        assert_eq!((hits.amount, hits.crit), (5, false));
+        assert_eq!(hits.alpha(last + CRIT_TRAIL_HOLD + 0.02), 1.0);
+    }
+
+    #[test]
+    fn the_number_in_our_bar_starts_at_the_fills_end_and_stays_on_the_bar() {
+        let (width, text) = (300.0, 40.0);
+        // Just right of the fill's end, where the health went.
+        assert_eq!(bar_number_left(0.5, text, width), 150.0 + BAR_NUMBER_GAP);
+        assert!(bar_number_left(0.2, text, width) < bar_number_left(0.4, text, width));
+        // A first hit's, near the bar's end, is held on the bar.
+        assert_eq!(bar_number_left(0.95, text, width) + text, width - BAR_NUMBER_GAP);
+        assert_eq!(bar_number_left(1.0, text, width) + text, width - BAR_NUMBER_GAP);
+        // A last one's is at the empty bar's start.
+        assert_eq!(bar_number_left(0.0, text, width), BAR_NUMBER_GAP);
     }
 
     #[test]
