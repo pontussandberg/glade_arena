@@ -358,9 +358,9 @@ fn a_started_lobbys_match_isnt_quick_joined() {
     assert_eq!(g.room(1).unwrap().members.len(), 2);
 }
 
-/// A started lobby (a quick-joined run is, from the off) can't be joined from the list: it shows
-/// in progress and a join is turned down. Quick-joining it by name works until its first wave
-/// comes; after that it makes a fresh one.
+/// A quick-joined run, started from the off, can't be joined from the list: it shows in progress
+/// and a join is turned down. Quick-joining it by name works until its first wave comes; after
+/// that it makes a fresh one.
 #[test]
 fn a_run_under_way_cant_be_joined() {
     let mut g = guests(5885, &["revenant", "javelinist"], |_| {});

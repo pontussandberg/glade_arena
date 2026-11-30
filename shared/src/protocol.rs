@@ -947,7 +947,8 @@ pub enum RoomRequest {
     Create { name: String, mode: Mode, map: MapId, password: Option<String> },
     /// Join this room, with its password if it has one.
     Join(RoomKey, Option<String>),
-    /// Join the room called this, or make it and start it right away: for bots and tests.
+    /// Join the room called this that a quick join made (never a lobby's), or make it and start
+    /// it right away: for bots and tests.
     QuickJoin(String),
     /// A room of our own on this map, never listed, straight into its arena.
     Practice(MapId),
