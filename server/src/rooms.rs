@@ -300,6 +300,11 @@ impl Lobby {
         self.rooms.get(&room.key).map_or(MapId::default(), |r| r.map)
     }
 
+    /// Whether no one is connected (as a guest) at all.
+    pub(crate) fn no_one_here(&self) -> bool {
+        self.guests.is_empty()
+    }
+
     /// Whether `link` is in the arena playing (not out in their room's lobby, their fighter
     /// perhaps left standing).
     pub(crate) fn playing(&self, link: Entity) -> bool {
