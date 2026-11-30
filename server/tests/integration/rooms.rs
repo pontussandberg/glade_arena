@@ -517,3 +517,38 @@ fn a_held_place_is_given_up_back_in_the_lobby() {
     g.until(Duration::from_secs(10), "A in a new run", |g| g.room(0).is_some_and(|r| r.started && r.run.is_some()));
     assert!(g.clients[0].world().resource::<Notice>().0.is_none(), "the start was turned down: {:?}", g.clients[0].world().resource::<Notice>().0);
 }
+
+/// Ready for a wave goes with its player out of the arena, stepped out to the lobby or dropped:
+/// not shown where they can't take it back, nor brought back in to bring the wave on.
+#[test]
+fn a_ready_goes_with_its_player_out_of_the_arena() {
+    let mut g = guests(5917, &["revenant", "javelinist"], |_| {});
+    g.ask(0, RoomRequest::Create { name: "Waves".into(), mode: Mode::Waves, map: MapId::Hold, password: None });
+    g.until(Duration::from_secs(5), "A in its lobby, listed", |g| g.room(0).is_some() && g.rooms_listed(1).len() == 1);
+    let key = g.rooms_listed(1)[0].key;
+    g.ask(1, RoomRequest::Join(key, None));
+    g.until(Duration::from_secs(5), "B in the lobby", |g| g.room(0).is_some_and(|r| r.members.len() == 2));
+    g.ask(1, RoomRequest::Ready(true));
+    g.until(Duration::from_secs(5), "B ready", |g| g.room(0).is_some_and(|r| r.all_ready()));
+    g.ask(0, RoomRequest::Start);
+    g.until(Duration::from_secs(10), "both fighting", |g| player::<Health>(&mut g.server, A).is_some() && player::<Health>(&mut g.server, B).is_some());
+    let ready = |g: &Group| g.room(0).and_then(|r| r.run).map(|run| run.ready.len());
+    let in_arena = |g: &Group| g.room(0).map_or(0, |r| r.members.iter().filter(|m| m.in_arena).count());
+
+    // Out to the lobby and back: the ready said before is gone.
+    g.ask(1, RoomRequest::Ready(true));
+    g.until(Duration::from_secs(5), "A sees B ready", |g| ready(g) == Some(1));
+    g.ask(1, RoomRequest::LeaveArena);
+    g.until(Duration::from_secs(5), "B out, its ready gone", |g| in_arena(g) == 1 && ready(g) == Some(0));
+    g.ask(1, RoomRequest::EnterArena);
+    g.until(Duration::from_secs(5), "B back in", |g| in_arena(g) == 2);
+    assert_eq!(ready(&g), Some(0), "B's ready came back in with it");
+
+    // Dropped, its place held: the ready goes too, still in the shop.
+    g.ask(1, RoomRequest::Ready(true));
+    g.until(Duration::from_secs(5), "A sees B ready again", |g| ready(g) == Some(1));
+    let _gone = g.clients.pop();
+    g.until(Duration::from_secs(15), "B dropped, its ready gone", |g| in_arena(g) == 1 && ready(g) == Some(0));
+    assert_eq!(g.room(0).unwrap().members.len(), 2, "B's place wasn't held");
+    assert!(g.room(0).and_then(|r| r.run).is_some_and(|run| matches!(run.phase, Phase::Shop { .. })), "the shop closed before B dropped");
+}
