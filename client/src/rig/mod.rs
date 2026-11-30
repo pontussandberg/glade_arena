@@ -297,9 +297,16 @@ fn add_rigs(
         let size = drawn_size(*class, elite.is_some());
         let elbows = [(); 2].map(|_| commands.spawn((Transform::from_translation(class_moves.elbow_at), Visibility::default())).id());
         let knees = [(); 2].map(|_| commands.spawn((Transform::from_translation(RIG_KNEE), Visibility::default())).id());
+        // A monster's shadow is its body's alone: every part that casts one is drawn again for
+        // the sun, and a crowd of them is what there's least room for. A hero's is whole.
+        let limbs_cast = class.def().mob.is_none();
         let mut part = |mesh: &Handle<Mesh>, material: &Handle<PlainMaterial>, at: Vec3| {
             let transform = Transform::from_translation(at);
-            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), transform)).id()
+            let mut part = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), transform));
+            if !limbs_cast {
+                part.insert(NotShadowCaster);
+            }
+            part.id()
         };
         let own = &body.0;
         let rig = Rig {
