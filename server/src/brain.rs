@@ -164,7 +164,7 @@ impl Mob {
     }
 
     /// Whether its trick `i` may go off at `now`: its own time has come (`ready_at`), and unless
-    /// it `comes_over` it (`comes_over`), the pause after its last trick is over.
+    /// it's one that comes over the monster (`comes_over`), the pause after its last trick is over.
     fn may_trick(&self, i: usize, comes_over: bool, now: u32) -> bool {
         now >= self.ready_at.get(i).copied().unwrap_or(0) && (comes_over || now >= self.tricks_from)
     }
@@ -270,7 +270,7 @@ pub(super) fn think(
     mut fields: ResMut<Fields>,
     mut deeds: ResMut<Deeds>,
     mut mobs: Query<
-        (Entity, &PlayerId, &ClassId, (&Pos, &Motion), (&InRoom, &Team), &mut PlayerInput, &Cooldowns, (&Health, &MaxHealth), &mut Mob, Option<&Might>, &mut Hasted),
+        (Entity, &PlayerId, &ClassId, (&Pos, &Motion), (&InRoom, &Team), &mut PlayerInput, (&Cooldowns, Option<&Chilled>), (&Health, &MaxHealth), &mut Mob, Option<&Might>, &mut Hasted),
         InPlay,
     >,
     prey: Prey,
@@ -305,7 +305,7 @@ pub(super) fn think(
             *raised_count.entry(raiser).or_default() += 1;
         }
     }
-    for (entity, id, class, (pos, motion), (room, team), mut input, cooldowns, (health, max), mut mob, might, mut hasted) in &mut mobs {
+    for (entity, id, class, (pos, motion), (room, team), mut input, (cooldowns, chilled), (health, max), mut mob, might, mut hasted) in &mut mobs {
         let def = class.def();
         let Some(mob_def) = def.mob.as_ref() else { continue };
         let map = lobby.map(room);
@@ -429,8 +429,11 @@ pub(super) fn think(
                 Trick::Lunge { slot, within } => {
                     let slot = AbilitySlot(*slot);
                     let ready = def.ability(slot).is_some_and(|a| now >= cooldowns.usable_at(slot, a));
+                    // Not rooted or knocked up, which drops the dash unused (`abilities::step`):
+                    // ordered anyway, it would hold its other tricks up for nothing.
+                    let held = chilled.is_some_and(|c| c.rooted_at(now) || c.lifted_at(now));
                     // Not off the face of what it's climbing.
-                    if ready && sees && climb.is_none() && dist > 2.0 && dist < *within {
+                    if ready && !held && sees && climb.is_none() && dist > 2.0 && dist < *within {
                         // Through its prey, not just up to it.
                         input.order_cast(slot, to + to.normalize_or_zero() * 1.5);
                         used = true;
