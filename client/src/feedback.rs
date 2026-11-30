@@ -73,6 +73,9 @@ const STAMINA_BAR_SHARE: f32 = 0.25;
 /// top), in pixels, and how far up from the bottom of the screen its foot is (clear of the item
 /// bar).
 const HUD_BAR_SIZE: Vec2 = Vec2::new(340.0, 36.0);
+/// Whether our own bars hang over our fighter's head when we see it from behind, as everyone
+/// else's do over theirs; off, ours are on the screen in every view (being tried).
+const OWN_BARS_OVER_HEAD: bool = false;
 const HUD_BAR_BOTTOM: f32 = 166.0;
 /// Stamina spent at once, this much of the bar or more, is a chunk its trail holds for
 /// (`update_trail`): a roll's cost is, a sprint's step-by-step drain isn't.
@@ -464,7 +467,7 @@ fn draw_bars(
         };
         // Over its head: not ours through our own eyes, where there's no head of ours to hang
         // it over (and looking up would find it).
-        if !(is_me && eyes)
+        if !(is_me && (eyes || !OWN_BARS_OVER_HEAD))
             && !hidden
             && let Ok(middle) = camera.world_to_viewport(camera_transform, over)
         {
@@ -474,7 +477,7 @@ fn draw_bars(
         }
         // Ours through our own eyes: on the screen instead, over the item bar, drawn last, over
         // every other.
-        if is_me && eyes && let Some(middle) = camera.logical_viewport_size().map(hud_bar_middle) {
+        if is_me && (eyes || !OWN_BARS_OVER_HEAD) && let Some(middle) = camera.logical_viewport_size().map(hud_bar_middle) {
             shown.push((0.0, bar(middle, HUD_BAR_SIZE, 1.0, (stamina_bar_height(HUD_BAR_SIZE), true))));
         }
     }
