@@ -883,9 +883,9 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             let found = lobby
                 .rooms
                 .iter()
-                // A started one: a quick-joined room's match is on from the off (one whose run was
-                // lost is back in its lobby, and made again).
-                .find(|(_, room)| !room.practice && !room.solo && room.password.is_none() && room.started && room.joinable() && room.name == name && room.members.len() < room.mode.capacity())
+                // A started one: a quick-joined room's match is on from the off. Never a lobby's
+                // (`lobbied`): once that has started it takes no one new, by any name.
+                .find(|(_, room)| !room.practice && !room.solo && !room.lobbied && room.password.is_none() && room.started && room.joinable() && room.name == name && room.members.len() < room.mode.capacity())
                 .map(|(key, _)| *key);
             if room_key.is_some() && room_key == found {
                 return Ok(());

@@ -297,6 +297,26 @@ fn a_player_cut_off_in_a_match_comes_back_to_their_place() {
     });
 }
 
+/// A lobby's match, once started, takes no one new: not from the list, and not by quick-joining
+/// its name either, which makes a room of one's own instead.
+#[test]
+fn a_started_lobbys_match_isnt_quick_joined() {
+    let mut g = guests(5910, &["revenant", "javelinist", "revenant"], |_| {});
+    g.ask(1, RoomRequest::Create { name: "Brawl".into(), mode: Mode::Ffa, map: MapId::default(), password: None });
+    g.until(Duration::from_secs(5), "B in its lobby, listed", |g| g.room(1).is_some() && g.rooms_listed(0).len() == 1);
+    let key = g.rooms_listed(0)[0].key;
+    g.ask(0, RoomRequest::Join(key, None));
+    g.until(Duration::from_secs(5), "A in the lobby", |g| g.room(1).is_some_and(|r| r.members.len() == 2));
+    g.ask(0, RoomRequest::Ready(true));
+    g.until(Duration::from_secs(5), "A ready", |g| g.room(1).is_some_and(|r| r.all_ready()));
+    g.ask(1, RoomRequest::Start);
+    g.until(Duration::from_secs(10), "the match on", |g| g.room(1).is_some_and(|r| r.started));
+    g.ask(2, RoomRequest::QuickJoin("Brawl".into()));
+    g.until(Duration::from_secs(5), "C in a room", |g| g.room(2).is_some());
+    assert_eq!(g.room(2).unwrap().members.len(), 1, "C was let into the started match");
+    assert_eq!(g.room(1).unwrap().members.len(), 2);
+}
+
 /// A started lobby (a quick-joined run is, from the off) can't be joined from the list: it shows
 /// in progress and a join is turned down. Quick-joining it by name works until its first wave
 /// comes; after that it makes a fresh one.
