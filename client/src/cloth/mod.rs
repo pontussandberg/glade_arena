@@ -256,7 +256,8 @@ impl Hanging {
 }
 
 /// Hangs a class's cloth on `fighter`, in its own `material` (so it's tinted and chills with it).
-/// It casts a shadow only if `casts` (not on a monster, whose shadow is its body's alone).
+/// It casts a shadow only if `casts`: not on a monster, whose shadow is its body's alone, unless
+/// it's a boss.
 pub(crate) fn dress(commands: &mut Commands, fighter: Entity, (legs, knees, arm): ([Entity; 2], [Entity; 2], Entity), material: &Handle<PlainMaterial>, wardrobe: &WardrobeAssets, casts: bool) {
     let mut hangings = Vec::new();
     for drape in &wardrobe.drapes {
