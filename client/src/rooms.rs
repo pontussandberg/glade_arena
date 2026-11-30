@@ -45,6 +45,8 @@ impl ComputedStates for Picking {
 pub struct Me {
     pub guest_id: u32,
     pub name: String,
+    /// What lets us back into our place if the connection drops (`Hello::rejoin`).
+    pub rejoin: u64,
 }
 
 /// The rooms there are, as the server last listed them.
@@ -242,11 +244,12 @@ pub fn leave_room(sender: &mut MessageSender<RoomRequest>, leaving: &mut Leaving
     request(sender, RoomRequest::Leave);
 }
 
-/// Once connected (again after a reconnect): who we were last time.
-fn say_hello(stored: Res<StoredName>, client: Single<(&mut MessageSender<Hello>, Ref<Connected>), With<Client>>) {
+/// Once connected (again after a reconnect): who we were last time, and the key to our place if
+/// it's held for us.
+fn say_hello(stored: Res<StoredName>, me: Option<Res<Me>>, client: Single<(&mut MessageSender<Hello>, Ref<Connected>), With<Client>>) {
     let (mut sender, connected) = client.into_inner();
     if connected.is_added() {
-        sender.send::<Reliable>(Hello { guest_name: stored.0.clone() });
+        sender.send::<Reliable>(Hello { guest_name: stored.0.clone(), rejoin: me.map(|me| me.rejoin) });
     }
 }
 
@@ -266,12 +269,21 @@ fn read_lobby_events(
     let Ok((mut receiver, mut sender)) = client.single_mut() else { return };
     for event in receiver.receive() {
         match event {
-            LobbyEvent::Welcome { guest_id, name } => {
-                info!(guest_id, name, "welcome");
+            LobbyEvent::Welcome { guest_id, name, rejoin, resumed } => {
+                info!(guest_id, name, resumed, "welcome");
                 save_guest_name(&name);
-                commands.insert_resource(Me { guest_id, name });
-                if let Some(name) = &quick_join.0 {
-                    request(&mut sender, RoomRequest::QuickJoin(name.clone()));
+                commands.insert_resource(Me { guest_id, name, rejoin });
+                // Back in a held place, we're where we were. Otherwise we're new to the server
+                // (our place wasn't held, or it's another run of it): in no room, whatever we
+                // were in before the connection dropped.
+                if !resumed {
+                    if room.0.take().is_some() {
+                        leaving.0 = false;
+                        next.set(Screen::Home);
+                    }
+                    if let Some(name) = &quick_join.0 {
+                        request(&mut sender, RoomRequest::QuickJoin(name.clone()));
+                    }
                 }
                 if *screen.get() == Screen::Connecting {
                     next.set(Screen::Home);

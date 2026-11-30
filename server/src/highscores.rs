@@ -1,15 +1,16 @@
-//! The leaderboards: every run against the waves that came to an end (lost, or left under way),
-//! kept in a CSV file (no database yet), a line a run, appended as it ends and read back at start.
-//! Its columns: `date` (UTC, ISO 8601), `version` (the game's), `wave` (the furthest reached),
-//! `map`, `players`, `party` (`Name (hero)`, `; ` between them). A player who made a board names
-//! their entry after the run: the file is written out again with it.
+//! The leaderboards: every run against the waves that came to an end (lost, or left under way)
+//! after fighting far enough to rank (`rooms::LeaderboardFrom`), kept in a CSV file (no database
+//! yet), a line a run, appended as it ends and read back at start. Its columns: `date` (UTC, ISO
+//! 8601), `version` (the game's), `wave` (the furthest reached), `map`, `players`, `party`
+//! (`Name (hero)`, `; ` between them). A player who made a board names their entry after the run:
+//! the file is written out again with it.
 
 use std::io::Write as _;
 use std::path::PathBuf;
 
 use arena_shared::classes::ClassId;
 use arena_shared::map::MapId;
-use arena_shared::rooms::{HighScore, LEADERBOARD_ROWS, MAX_PARTY};
+use arena_shared::rooms::{kept_score_name, HighScore, LEADERBOARD_ROWS, MAX_PARTY};
 use bevy::prelude::*;
 
 const HEADER: &str = "date,version,wave,map,players,party";
@@ -157,7 +158,8 @@ fn parse(line: &str) -> Option<HighScore> {
         .split("; ")
         .map(|member| {
             let (name, class) = member.rsplit_once(" (")?;
-            Some((name.to_string(), ClassId::by_key(class.strip_suffix(')')?)?))
+            // Named before names were filtered as they are now, it may need it.
+            Some((kept_score_name(name), ClassId::by_key(class.strip_suffix(')')?)?))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(HighScore { wave: wave.parse().ok()?, map, party, date: date.clone(), version: version.clone() })

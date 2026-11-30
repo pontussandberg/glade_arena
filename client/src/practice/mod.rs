@@ -17,7 +17,7 @@ mod dummies;
 pub mod hitboxes;
 mod picker;
 
-use arena_shared::protocol::{Cooldowns, RoomRequest};
+use arena_shared::protocol::{Cooldowns, RoomRequest, Takes};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use lightyear::prelude::client::*;
@@ -26,7 +26,7 @@ use lightyear::prelude::*;
 use crate::{FakeLatency, Me};
 use crate::arena::palette;
 use crate::render::{FoldUpright, HUD_FOLD_SIGN, HudButton, button, button_fill, clicked, corner_panel, fold_header, fold_sign, shown, turn_fold_sign, ui_text};
-use crate::rooms::{CurrentRoom, KeptTake, Notice, Screen, request};
+use crate::rooms::{CurrentRoom, KeptTake, Screen, request};
 use dummies::Placing;
 use hitboxes::{ShowHitboxes, ShowHitboxes3d};
 
@@ -130,11 +130,11 @@ struct Taking(Option<f32>);
 #[derive(Component)]
 struct RecordButton;
 
-/// REC / OFF beside "Record a take".
+/// REC / OFF / NO TAKE beside "Record a take".
 #[derive(Component)]
 struct RecordState;
 
-/// Spawns a bot playing the saved take back, looping.
+/// Spawns a bot playing the kept take back, looping.
 #[derive(Component)]
 struct BotButton;
 
@@ -198,8 +198,9 @@ fn show_tools(mut commands: Commands, room: Res<CurrentRoom>, tools: Query<Entit
                     );
                     row(tools, FakePingButton, "Fake ping", state);
                     dummies::spawn_buttons(tools);
+                    // As wide as its widest value (NO TAKE), so the panel keeps its width.
                     let state = (
-                        Node { width: px(32.0), justify_content: JustifyContent::FlexEnd, ..default() },
+                        Node { width: px(56.0), justify_content: JustifyContent::FlexEnd, ..default() },
                         children![(RecordState, ui_text("OFF", 13.0, palette::ui::MUTED))],
                     );
                     row(tools, RecordButton, "Record a take", state);
@@ -318,12 +319,11 @@ fn step_fake_ping(
 
 /// "Record a take" starts recording our play and stops it (the server hands us the take as it
 /// stops, and we keep it: `KeptTake`); "Replay bot" spawns a bot playing the take we've kept
-/// back, looping. REC shows what we last asked for.
+/// back, looping. REC shows what we last asked for, and NO TAKE that there's none kept to play.
 fn use_recorder(
     time: Res<Time>,
     mut taking: ResMut<Taking>,
     kept: Res<KeptTake>,
-    mut notice: ResMut<Notice>,
     mut sender: Single<&mut MessageSender<RoomRequest>, With<Client>>,
     record: Single<(Ref<Interaction>, &mut BorderColor), With<RecordButton>>,
     bot: Single<Ref<Interaction>, With<BotButton>>,
@@ -343,6 +343,8 @@ fn use_recorder(
     }
     let (label, edge, tint) = if taking.0.is_some() {
         ("REC", palette::ui::ACCENT, palette::ui::ACCENT)
+    } else if kept.0.is_none() {
+        ("NO TAKE", palette::ui::MUTED.with_alpha(0.5), palette::ui::MUTED)
     } else {
         ("OFF", palette::ui::MUTED.with_alpha(0.5), palette::ui::MUTED)
     };
@@ -352,11 +354,12 @@ fn use_recorder(
         text.0 = label.to_string();
     }
     color.set_if_neq(TextColor(tint));
-    if clicked(*bot) {
-        match &kept.0 {
-            Some(take) => request(&mut sender, RoomRequest::PlaceBot(take.clone())),
-            None => notice.0 = Some("No take kept: record one first".to_string()),
-        }
+    // On a channel of its own (`Takes`): a take is many packets, and our commands mustn't wait
+    // behind it.
+    if clicked(*bot)
+        && let Some(take) = &kept.0
+    {
+        sender.send::<Takes>(RoomRequest::PlaceBot(take.clone()));
     }
 }
 

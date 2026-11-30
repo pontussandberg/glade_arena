@@ -371,8 +371,9 @@ too (`server/src/logging.rs`).
 One Ubuntu VPS (e.g. Hetzner Cloud; 4 GB of RAM, since the server is built there) with a domain
 pointing at it. Caddy serves the page over HTTPS and gets the certificate from Let's Encrypt; the
 game server's WebTransport uses the same certificate (copied for it whenever Caddy renews it; the
-server then restarts itself to load it), so the browser needs no `digest.txt` and connects to
-`https://<domain>:5888`. The server is a systemd service; its logs go to the journal.
+server then restarts itself to load it once no one is in a room), so the browser needs no
+`digest.txt` and connects to `https://<domain>:5888`. The server is a systemd service; its logs
+go to the journal.
 
 ```sh
 # .env.local (not committed):
