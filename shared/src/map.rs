@@ -829,7 +829,7 @@ impl Map {
     /// Whether tile `t` is ground nothing stands on at any height: neither open ground, nor
     /// something stood on as its own colliders (a wall, a boulder, a tree), nor water that's
     /// waded (`wades`). Water, a chasm, the forest.
-    fn unstandable(&self, t: IVec2) -> bool {
+    pub fn unstandable(&self, t: IVec2) -> bool {
         let tile = self.get(t);
         !tile.walkable() && !tile.stands_as_colliders() && !(self.wades && tile == Tile::Water)
     }
@@ -874,6 +874,13 @@ impl Map {
         self.line_blocker_by(a, b, blocks).is_none()
             && self.floor_at(b, feet) - feet <= CLIMB * length + 1e-4
             && !STEPS.iter().map(|d| d.as_vec2() * NAV_RADIUS).any(|o| sheer(b, o, length) && !sheer(a, o, 0.0))
+    }
+
+    /// `line_walkable_at` for a body moved by something other than its own walking (a shove, a
+    /// pull, a nudge apart): never onto ground nothing stands on (`unstandable`), which one up on
+    /// something, climbing or in the air would otherwise be moved out over, to come down in.
+    pub fn shove_walkable_at(&self, a: Vec2, b: Vec2, feet: f32) -> bool {
+        !self.unstandable(Map::tile_of(b)) && self.line_walkable_at(a, b, feet)
     }
 
     /// True if a body of radius `NAV_RADIUS` can move in a straight line from `a` to `b`: nothing
@@ -1280,21 +1287,10 @@ impl Map {
         let mut seen = vec![false; self.tiles.len()];
         seen[start_i] = true;
         let mut queue = std::collections::VecDeque::from([start]);
-        let (mut best, mut best_open, mut best_clear): (Option<(f32, IVec2)>, Option<(f32, IVec2)>, Option<(f32, IVec2)>) = (None, None, None);
-        let open_above = |t: IVec2| self.on_foot(self.stand(t), self.surface_at(self.stand(t), f32::INFINITY));
+        // Everywhere it can get to, in the order it's reached, and how far each is from the prey.
+        let mut reached = Vec::new();
         while let Some(at) = queue.pop_front() {
-            let d = Map::center(at).distance_squared(prey);
-            if best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, at));
-            }
-            // Only what would be the nearest yet is looked at closer.
-            let open = (best_open.is_none_or(|(bd, _)| d < bd) || best_clear.is_none_or(|(bd, _)| d < bd)) && open_above(at);
-            if open && best_open.is_none_or(|(bd, _)| d < bd) {
-                best_open = Some((d, at));
-            }
-            if open && best_clear.is_none_or(|(bd, _)| d < bd) && !self.crosses_unstandable(self.stand(at), prey) {
-                best_clear = Some((d, at));
-            }
+            reached.push((Map::center(at).distance_squared(prey), at));
             for (next, _) in self.steps(at, true) {
                 if let Some(j) = self.index(next).filter(|&j| !seen[j]) {
                     seen[j] = true;
@@ -1302,7 +1298,23 @@ impl Map {
                 }
             }
         }
-        best_clear.or(best_open).or(best).map(|(_, t)| self.stand(t))
+        // Nearest first; of those as near, the one reached first (a stable sort).
+        reached.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        let open_above = |t: IVec2| self.on_foot(self.stand(t), self.surface_at(self.stand(t), f32::INFINITY));
+        // A prey over such ground itself has no spot whose line keeps off it.
+        let clear_any = !self.unstandable(Map::tile_of(prey));
+        let mut best_open = None;
+        for &(_, at) in &reached {
+            if !open_above(at) {
+                continue;
+            }
+            best_open.get_or_insert(at);
+            if !clear_any || !self.crosses_unstandable(self.stand(at), prey) {
+                // The nearest open spot with a clear line; or, with none to be had, the nearest open one.
+                return Some(self.stand(at));
+            }
+        }
+        best_open.or(reached.first().map(|&(_, t)| t)).map(|t| self.stand(t))
     }
 
     /// How a walker steers toward `goal` on its way (a monster's `brain::steer`): straight at it on a
@@ -1507,9 +1519,17 @@ pub struct Pursuit {
     climbing: Option<u32>,
     /// Which segment of its route it was on last (`Map::pursue_dir`).
     hint: (IVec2, usize),
+    /// It fell off a climb it gave up, and hasn't got anywhere since (`fell`).
+    fell: bool,
 }
 
 impl Pursuit {
+    /// Whether it fell off a climb it gave up, and has had no route on foot nor stood by its prey
+    /// since: walking back and climbing again haven't got it anywhere yet.
+    pub fn fell(&self) -> bool {
+        self.fell
+    }
+
     /// What it does this tick, from where it is (and how high its feet are) after a prey where
     /// it is (and its feet): `field` is its room's flow field toward its prey.
     pub fn act(&mut self, map: &Map, field: Option<&FlowField>, (pos, feet): (Vec2, f32), (prey, prey_feet): (Vec2, f32), now: u32) -> Act {
@@ -1519,6 +1539,7 @@ impl Pursuit {
         if !aloft && map.on_foot(prey, prey_feet) && field.is_some_and(|field| map.routed(field, pos)) {
             self.approach = None;
             self.climbing = None;
+            self.fell = false;
             return match map.pursue_dir(pos, prey, &mut self.hint).or_else(|| field.and_then(|f| map.steer(Some(f), pos, prey).1.try_normalize())) {
                 Some(dir) => Act::Walk(dir),
                 None => Act::Idle,
@@ -1531,6 +1552,7 @@ impl Pursuit {
         let level = prey_floor - STEP_UP;
         if stands && pos.distance(prey) <= PURSUIT_REACH && feet >= level && feet <= prey_floor + STEP_UP {
             self.climbing = None;
+            self.fell = false;
             return Act::Idle;
         }
         let climb = || {
@@ -1548,6 +1570,14 @@ impl Pursuit {
             if (dist <= PURSUIT_REACH && feet < level) || blocked(feet) {
                 return Act::Climb(pos, feet + step);
             }
+            // Never on out over ground nothing stands on (`Map::unstandable`: a chasm, deep water,
+            // the forest) while higher than where its prey stands, as it would then come down,
+            // into it; lower, on its way up, it keeps its height on across. After a prey leaping
+            // a chasm, or one gone on across it, it holds where it is, stood on something or on
+            // the face of what it climbs, till its prey is somewhere it gets to without.
+            if feet > level && map.unstandable(Map::tile_of(next)) && !map.unstandable(Map::tile_of(pos)) {
+                return if stands { Act::Idle } else { Act::Climb(pos, feet) };
+            }
             // Over it, and down again no sooner than it's past it; and never down while it's
             // still below where its prey stands (what it has climbed, it keeps: shoved off the
             // face it's on, it would otherwise lose a step for each it gained).
@@ -1559,9 +1589,11 @@ impl Pursuit {
             if now < until {
                 return climb();
             }
-            // Given up: it lets go, and comes at it afresh from where it lands.
+            // Given up: it lets go, and comes at it afresh from where it lands. Off the face of
+            // what it was climbing, not stood on anything, it falls.
             self.climbing = None;
             self.approach = None;
+            self.fell |= !stands;
             return Act::Idle;
         }
         if !stands {

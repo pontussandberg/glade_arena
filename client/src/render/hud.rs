@@ -262,7 +262,7 @@ pub(super) fn update_status(
     let Ok((link, connected, disconnected)) = client.single() else { return };
     let mut text = String::new();
     if let Some(why) = &turned_away.0 {
-        let _ = write!(text, "DISCONNECTED. {why}.");
+        let _ = write!(text, "{}{why}.", if disconnected.is_some() { "DISCONNECTED. " } else { "TURNED AWAY. " });
     } else if let Some(disconnected) = disconnected {
         let _ = write!(text, "DISCONNECTED ({}). Trying again; reload the page if it doesn't come back.", disconnected.reason);
     } else if !connected {
@@ -293,29 +293,39 @@ pub(crate) struct RefusalLine {
     pub(crate) practice: bool,
 }
 
-/// A `RefusalLine`, at `size` pixels. It adds nothing to its panel's width: it's as wide as
-/// the panel is without it, and wraps.
+/// A `RefusalLine`, at `size` pixels, a child of its panel. The practice panel has no gap
+/// between its parts, so that one keeps off the tools above it by a margin of its own.
 pub(crate) fn refusal_line(practice: bool, size: f32) -> impl Bundle {
-    (
-        RefusalLine { practice },
-        ui_text("", size, palette::ui::ACCENT),
-        Node { display: Display::None, width: px(0.0), min_width: percent(100.0), ..default() },
-    )
+    let margin = if practice { UiRect::top(px(8.0)) } else { UiRect::DEFAULT };
+    (RefusalLine { practice }, ui_text("", size, palette::ui::ACCENT), Node { display: Display::None, margin, ..default() })
 }
 
 /// Shows a fresh refusal on the line for where we are (practice or not), and clears it once
 /// it's old.
+///
+/// Coming into view, the line is given the width its panel has without it, so it wraps instead
+/// of widening the panel. That width is set in pixels, from the panel's last layout: a line
+/// sized off the panel in the layout itself (no width of its own, at least the panel's) has its
+/// height taken while it's still no width at all, a word to a row, and keeps that height.
 pub(super) fn show_refusal(
     time: Res<Time>,
     refusal: Res<crate::rooms::Refusal>,
     room: Res<crate::rooms::CurrentRoom>,
-    mut lines: Query<(&RefusalLine, &mut Text, &mut Node)>,
+    mut lines: Query<(&RefusalLine, &ChildOf, &mut Text, &mut Node)>,
+    panels: Query<&ComputedNode>,
 ) {
     let practicing = room.0.as_ref().is_some_and(|room| room.practice);
     let why = refusal.shown(time.elapsed_secs());
-    for (line, mut text, mut node) in &mut lines {
+    for (line, child_of, mut text, mut node) in &mut lines {
         let why = if line.practice == practicing { why } else { "" };
         if text.0 != why {
+            if text.0.is_empty() {
+                let inner = panels.get(child_of.parent()).map_or(0.0, |panel| {
+                    let inset = panel.content_inset();
+                    (panel.unrounded_size.x - inset.min_inset.x - inset.max_inset.x) * panel.inverse_scale_factor()
+                });
+                node.width = if inner > 0.0 { px(inner) } else { Val::Auto };
+            }
             text.0 = why.to_string();
             node.display = if why.is_empty() { Display::None } else { Display::Flex };
         }
