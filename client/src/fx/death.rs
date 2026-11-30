@@ -29,10 +29,11 @@ pub(super) struct SeenAlive {
 /// one's kill. With hits in between already dropped from the list they can't be added up, and
 /// the last one is taken for the blow.
 fn killer(hits: &RecentHits, seen: u32, health: i32) -> Option<PeerId> {
-    let new = || hits.0.iter().filter(move |hit| hit.seq > seen);
-    let last = new().last().filter(|hit| hit.kind != HitKind::Heal)?;
-    let lost: i32 = new().map(|hit| if hit.kind == HitKind::Heal { -hit.amount } else { hit.amount }).sum();
-    let whole = new().next().is_some_and(|first| first.seq == seen + 1);
+    // The list is in the order the hits came.
+    let new = &hits.0[hits.0.partition_point(|hit| hit.seq <= seen)..];
+    let last = new.last().filter(|hit| hit.kind != HitKind::Heal)?;
+    let lost: i32 = new.iter().map(|hit| if hit.kind == HitKind::Heal { -hit.amount } else { hit.amount }).sum();
+    let whole = new[0].seq == seen + 1;
     (lost >= health || !whole).then_some(last.by).flatten()
 }
 
