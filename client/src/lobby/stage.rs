@@ -5,7 +5,6 @@ use super::*;
 
 use std::f32::consts::FRAC_PI_2;
 
-use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::light::NotShadowCaster;
 use bevy::pbr::{DistanceFog, FogFalloff};
 
@@ -229,11 +228,12 @@ pub(super) fn liven_stage(time: Res<Time>, mut motes: Query<(&Mote, &mut Transfo
 
 /// Keeps the camera on the fighter, swaying gently around its front; dragging (left or right
 /// button, anywhere but a button) turns it, and holding either holds the sway, so the camera
-/// stays where it's dragged. The haze closes in as it turns away from the map.
+/// stays where it's dragged, by the hand's own movement (`HandMotion`: gathered before the
+/// camera moves, on every screen). The haze closes in as it turns away from the map.
 pub(super) fn turn_stage_camera(
     time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
+    hand: Res<crate::camera::HandMotion>,
     buttons: Query<&Interaction>,
     mut lobby: ResMut<Lobby>,
     camera: Single<(&mut Transform, &mut DistanceFog), With<crate::camera::CameraRig>>,
@@ -243,7 +243,7 @@ pub(super) fn turn_stage_camera(
     let on_button = buttons.iter().any(|i| *i != Interaction::None);
     let held = mouse.any_pressed([MouseButton::Left, MouseButton::Right]);
     if held && !on_button {
-        lobby.facing -= motion.delta.x * STAGE_DRAG;
+        lobby.facing -= hand.0.x * STAGE_DRAG;
     }
     if !held {
         *swaying_for += time.delta_secs();

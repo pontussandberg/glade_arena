@@ -267,7 +267,8 @@ impl Plugin for CameraPlugin {
         app.init_resource::<Shake>();
         app.init_resource::<HandMotion>();
         // Every frame, whether the camera's controls run or not: a reader left idle while they're
-        // held off (the menu open, the lobby) would hand them what the mouse did meanwhile.
+        // held off (the menu open) would hand them what the mouse did meanwhile. The lobby's
+        // stage camera turns by it too (`lobby::stage`).
         app.add_systems(Update, gather_hand_motion.before(CameraMoves));
         // In the game only: what's left of a shake as it's left doesn't shake the lobby.
         app.add_systems(Update, shake_camera.in_set(CameraMoves).after(CameraControl).run_if(in_state(crate::rooms::Screen::InGame)));
@@ -285,7 +286,7 @@ impl Plugin for CameraPlugin {
 
 /// This frame's mouse movement, the browser's stray pointer jumps left out (`MOUSE_GLITCH_PX`).
 #[derive(Resource, Default)]
-struct HandMotion(Vec2);
+pub(crate) struct HandMotion(pub(crate) Vec2);
 
 fn gather_hand_motion(mut motions: MessageReader<MouseMotion>, mut hand: ResMut<HandMotion>) {
     hand.0 = motions.read().map(|motion| motion.delta).filter(|moved| moved.length() <= MOUSE_GLITCH_PX).sum();
