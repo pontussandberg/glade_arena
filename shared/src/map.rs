@@ -826,6 +826,21 @@ impl Map {
         }
     }
 
+    /// Whether tile `t` is ground nothing stands on at any height: neither open ground, nor
+    /// something stood on as its own colliders (a wall, a boulder, a tree), nor water that's
+    /// waded (`wades`). Water, a chasm, the forest.
+    fn unstandable(&self, t: IVec2) -> bool {
+        let tile = self.get(t);
+        !tile.walkable() && !tile.stands_as_colliders() && !(self.wades && tile == Tile::Water)
+    }
+
+    /// Whether a body going straight from `a` to `b`, however high its feet, comes over ground
+    /// nothing stands on (`unstandable`): a climb that way could come down in it.
+    pub fn crosses_unstandable(&self, a: Vec2, b: Vec2) -> bool {
+        let half = Vec2::splat(0.5 + NAV_RADIUS);
+        self.line_blocker_by(a, b, |t| self.unstandable(t) && segment_hits_box(a, b, Map::center(t) - half, Map::center(t) + half)).is_some()
+    }
+
     /// `line_walkable` for a body with its feet `feet` high, on the ground or up in the air:
     /// water (unless the map's is waded, `wades`), chasms (but a deep one only a body on the
     /// ground, `deep_chasms`) and the forest block it at any height; anything else is a
@@ -844,7 +859,7 @@ impl Map {
             }
             // What blocks at any height: its tile as a box as tall as there is. A deep chasm only
             // a body on the ground: one in the air goes out over it.
-            let void = !tile.walkable() && !tile.stands_as_colliders() && {
+            let void = self.unstandable(t) && {
                 let c = Map::center(t);
                 let top = if self.deep_chasms && tile == Tile::Chasm { (self.relief)(c) + CHASM_LIP + STEP_UP } else { f32::INFINITY };
                 Collider::block(c - Vec2::splat(0.5), c + Vec2::splat(0.5), f32::NEG_INFINITY, top).blocks(a, b, feet)
@@ -1255,22 +1270,30 @@ impl Map {
     /// The walkable spot nearest `prey` that a walker at `from` can get to on foot: where it walks to
     /// when there's no route to the prey itself (a roof, a walled-off yard), and climbs from. One
     /// with nothing over it, if there's any: under the roof its prey stands on there's no way up,
-    /// and the wall outside is climbed. `None` if it can't get anywhere.
+    /// and the wall outside is climbed. Of those, one whose straight line to the prey, the way
+    /// the climb goes, comes over no ground nothing stands on (`crosses_unstandable`: a chasm,
+    /// deep water, the forest), if there's any, though another be nearer: it walks round to
+    /// climb from there. `None` if it can't get anywhere.
     pub fn closest_on_foot(&self, from: Vec2, prey: Vec2) -> Option<Vec2> {
         let start = self.walk_start(from)?;
         let start_i = self.index(start)?;
         let mut seen = vec![false; self.tiles.len()];
         seen[start_i] = true;
         let mut queue = std::collections::VecDeque::from([start]);
-        let (mut best, mut best_open): (Option<(f32, IVec2)>, Option<(f32, IVec2)>) = (None, None);
+        let (mut best, mut best_open, mut best_clear): (Option<(f32, IVec2)>, Option<(f32, IVec2)>, Option<(f32, IVec2)>) = (None, None, None);
         let open_above = |t: IVec2| self.on_foot(self.stand(t), self.surface_at(self.stand(t), f32::INFINITY));
         while let Some(at) = queue.pop_front() {
             let d = Map::center(at).distance_squared(prey);
             if best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, at));
             }
-            if best_open.is_none_or(|(bd, _)| d < bd) && open_above(at) {
+            // Only what would be the nearest yet is looked at closer.
+            let open = (best_open.is_none_or(|(bd, _)| d < bd) || best_clear.is_none_or(|(bd, _)| d < bd)) && open_above(at);
+            if open && best_open.is_none_or(|(bd, _)| d < bd) {
                 best_open = Some((d, at));
+            }
+            if open && best_clear.is_none_or(|(bd, _)| d < bd) && !self.crosses_unstandable(self.stand(at), prey) {
+                best_clear = Some((d, at));
             }
             for (next, _) in self.steps(at, true) {
                 if let Some(j) = self.index(next).filter(|&j| !seen[j]) {
@@ -1279,7 +1302,7 @@ impl Map {
                 }
             }
         }
-        best_open.or(best).map(|(_, t)| self.stand(t))
+        best_clear.or(best_open).or(best).map(|(_, t)| self.stand(t))
     }
 
     /// How a walker steers toward `goal` on its way (a monster's `brain::steer`): straight at it on a

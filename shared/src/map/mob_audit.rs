@@ -152,6 +152,59 @@ fn a_monster_climbs_to_prey_up_on_something() {
     }
 }
 
+/// The spot a monster climbs from (`Map::closest_on_foot`) is the nearest one it can walk to,
+/// with nothing over it, whose straight line to its prey comes over no ground nothing stands on
+/// (a chasm, deep water, the forest); the nearest of all only where there's no such spot. And
+/// somewhere that is another spot than the nearest: it walks round.
+#[test]
+fn a_climb_starts_where_its_line_keeps_off_chasms() {
+    let mut round = 0;
+    for id in MapId::ALL {
+        let map = id.map();
+        let from = map.spawn_points[0];
+        // Everywhere it can walk to from there, with nothing over it.
+        let start = map.walk_start(from).unwrap();
+        let mut seen = std::collections::HashSet::from([start]);
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(at) = queue.pop_front() {
+            for (next, _) in map.steps(at, true) {
+                if seen.insert(next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        let open: Vec<IVec2> = seen.into_iter().filter(|t| map.on_foot(map.stand(*t), map.surface_at(map.stand(*t), f32::INFINITY))).collect();
+        let perches = perches(map);
+        let some = perches.len() / 100 + 1;
+        for (i, (perch, top)) in perches.iter().enumerate() {
+            let prey = Map::center(*perch);
+            let away = |t: IVec2| Map::center(t).distance_squared(prey);
+            // Every perch whose nearest spot's line is over such ground, and some of the rest.
+            let first = open.iter().copied().min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap();
+            if i % some != 0 && !map.crosses_unstandable(map.stand(first), prey) {
+                continue;
+            }
+            let mut nearest = open.clone();
+            nearest.sort_by(|a, b| away(*a).total_cmp(&away(*b)));
+            let spot = map.closest_on_foot(from, prey).unwrap();
+            let clear = nearest.iter().copied().find(|t| !map.crosses_unstandable(map.stand(*t), prey));
+            let at = Map::tile_of(spot);
+            assert_eq!(spot, map.stand(at), "{id:?}: the spot for {prey} is no tile's stand");
+            assert_eq!(away(at), away(clear.unwrap_or(nearest[0])), "{id:?}: not the nearest spot for {prey} that it should be: {spot}");
+            if clear.is_some() {
+                assert!(!map.crosses_unstandable(spot, prey), "{id:?}: the climb from {spot} to {prey} comes over ground nothing stands on");
+                // Round to another spot than the nearest: the climb from there gets to the prey.
+                if away(at) > away(nearest[0]) {
+                    round += 1;
+                    let w = walk_up(map, spot, (prey, *top), false);
+                    assert!(w.end.distance(prey) <= REACH && w.feet >= top - STEP_UP, "{id:?}: the climb from {spot} to {prey} ended at {} {} m up", w.end, w.feet);
+                }
+            }
+        }
+    }
+    assert!(round > 0, "nowhere is the nearest spot's line over a chasm: nothing walked round");
+}
+
 /// Where the water is waded, a monster's route runs through it: to a prey standing in it, and
 /// across it to one on the far bank.
 #[test]
