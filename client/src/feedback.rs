@@ -1,6 +1,8 @@
-//! Combat feedback: a health bar over every fighter with a cast bar under it from when an attack
-//! goes off until the next is ready, the health lost lingering on the bar a moment before it drains (gold, longer, and
-//! with the bar popping on a crit), a damage number when one takes damage (as big as the blow,
+//! Combat feedback: a health bar over every fighter (with a cast bar under it from when an attack
+//! goes off until the next is ready, while `CAST_BAR_SHOWN`), the health lost lingering on the bar a moment before it drains (gold, longer, and
+//! with the bar popping on a crit), our own stamina under ours with what it just spent lingering
+//! the same way (both low on the screen instead while we see through our fighter's eyes), a
+//! damage number when one takes damage (as big as the blow,
 //! thrown up and falling; a crit's bigger and golden), a green number when one is healed, and
 //! dead fighters disappearing until they respawn.
 
@@ -60,8 +62,19 @@ fn bar_size(class: ClassId, elite: bool) -> Vec2 {
 const BAR_HEIGHT: f32 = 2.3;
 /// The cast bar hangs right under the health bar, as wide and a bit thinner.
 const CAST_BAR_HEIGHT: f32 = 6.0;
+/// Whether the cast bar is drawn at all, under anyone's health bar: off for now.
+const CAST_BAR_SHOWN: bool = false;
 /// Our own stamina hangs between the two, as wide and thinner still.
 const STAMINA_BAR_HEIGHT: f32 = 5.0;
+/// Our own bars while we see through our fighter's eyes (`CameraMode::through_my_eyes`), where
+/// there's no head of ours to hang them over: the health bar's size and the stamina bar's
+/// thickness (pixels), low in the middle of the screen, this far above the action bar.
+const HUD_BAR_SIZE: Vec2 = Vec2::new(220.0, 14.0);
+const HUD_STAMINA_BAR_HEIGHT: f32 = 8.0;
+const HUD_BAR_GAP: f32 = 22.0;
+/// Stamina spent at once, this much of the bar or more, is a chunk its trail holds for
+/// (`update_trail`): a roll's cost is, a sprint's step-by-step drain isn't.
+const STAMINA_CHUNK: f32 = arena_shared::config::ROLL_COST / 2.0;
 /// A mark across the health bar every this much health, for scale.
 const HP_PER_TICK: i32 = 25;
 /// About the most marks a bar has, and how close together (pixels) they may be.
@@ -126,17 +139,46 @@ fn number_flown(throw: Vec2, age: f32) -> Vec2 {
     throw * age - Vec2::Y * NUMBER_GRAVITY * age * age / 2.0
 }
 
-/// On a fighter with bars (`draw_bars`): the health its health bar's trail still shows, as a
-/// fraction of the most; the health it saw last frame, to tell a new hit; when the last hit
-/// landed; and when the last crit we saw (`CritAt`) landed, and whether the trail still shows
-/// one (until it has drained).
-#[derive(Component)]
-struct HealthTrail {
+/// A bar's trail (`update_trail`): how much the trail still shows, as a fraction of a full bar;
+/// how full the bar was last frame, to tell a new drop; when the last drop it holds for landed;
+/// and (a health bar's) when the last crit we saw (`CritAt`) landed, and whether the trail still
+/// shows one (until it has drained).
+#[derive(Clone, Copy)]
+struct Trail {
     fraction: f32,
     last: f32,
     hit_at: f32,
     crit_at: f32,
     crit: bool,
+}
+
+impl Trail {
+    /// Of a full bar, nothing lost.
+    const FULL: Trail = Trail { fraction: 1.0, last: 1.0, hit_at: 0.0, crit_at: 0.0, crit: false };
+
+    /// The trail's color at `now`: white at the drop (flame-gold at a crit), paling to `SUN`
+    /// over its hold.
+    fn color(&self, now: f32) -> Color {
+        let (start, hold) = if self.crit { (palette::TORCH_FLAME, CRIT_TRAIL_HOLD) } else { (Color::WHITE, TRAIL_HOLD) };
+        start.mix(&palette::SUN, ((now - self.hit_at) / hold).min(1.0))
+    }
+}
+
+/// On a fighter with bars (`draw_bars`): its health bar's trail.
+#[derive(Component)]
+struct HealthTrail(Trail);
+
+/// On a fighter with bars: its stamina bar's trail, kept up for our own (`draw_bars`), whose
+/// stamina alone is shown.
+#[derive(Component)]
+pub(crate) struct StaminaTrail(Trail);
+
+impl StaminaTrail {
+    /// How much of the bar the trail shows, and in what color, at `now` (`Time::elapsed_secs`):
+    /// for the bar in the corner frame (`stat_frame`).
+    pub(crate) fn shown(&self, now: f32) -> (f32, Color) {
+        (self.0.fraction, self.0.color(now))
+    }
 }
 
 /// On a fighter with bars: whether a wall, a roof or a hill hides them from the camera
@@ -192,7 +234,7 @@ fn spawn_world_ui(mut commands: Commands) {
 /// Each fighter gets its bars once it has a body. The shopkeeper has none: no one can hurt them.
 fn add_bars(mut commands: Commands, new: Query<Entity, (With<PlayerId>, Added<Mesh3d>, Without<Shopkeeper>)>) {
     for fighter in &new {
-        commands.entity(fighter).insert((HealthTrail { fraction: 1.0, last: 1.0, hit_at: 0.0, crit_at: 0.0, crit: false }, BarSight::default()));
+        commands.entity(fighter).insert((HealthTrail(Trail::FULL), StaminaTrail(Trail::FULL), BarSight::default()));
     }
 }
 
@@ -288,21 +330,39 @@ struct Bar {
     per_tick: i32,
     max_hp: i32,
     cast: Option<f32>,
-    /// How full our stamina is: ours alone has the bar.
-    stamina: Option<f32>,
+    /// Our stamina: ours alone has the bar.
+    stamina: Option<StaminaBar>,
+}
+
+/// The stamina bar under a health bar: how full it is and its trail, in what color, and how
+/// thick the bar is (pixels).
+struct StaminaBar {
+    left: f32,
+    trail: f32,
+    trail_color: LinearRgba,
+    height: f32,
+}
+
+/// Where the middle of our own health bar is on a screen of `view` (pixels) while we see through
+/// our fighter's eyes: in the middle, the stamina bar under it clear of the action bar.
+fn hud_bar_middle(view: Vec2) -> Vec2 {
+    Vec2::new(view.x / 2.0, view.y - crate::action_bar::TOP - HUD_BAR_GAP - HUD_STAMINA_BAR_HEIGHT - HUD_BAR_SIZE.y / 2.0)
 }
 
 /// Every fighter's bars drawn over it, the nearest over the rest, just over `WorldUi` (so under
 /// the damage numbers) as flat rectangles (`Rects`), not UI nodes: a crowd's bars as nodes made
 /// Bevy go over every one of them every frame. None while a wall, a roof or a hill is between
 /// the camera and them (`Map::sight_meets`; ours always shows), nor while they're dead, nor
-/// outside the arena (`WorldUi` hidden). The cast bar goes by `AttackClock`.
+/// outside the arena (`WorldUi` hidden). The cast bar goes by `AttackClock`. Our own, while we
+/// see through our fighter's eyes, are drawn low on the screen instead (`hud_bar_middle`), bigger,
+/// and over the rest: not over a head that isn't drawn, where looking up would find them.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn draw_bars(
     time: Res<Time>,
     frame: Res<bevy::diagnostic::FrameCount>,
     clock: AttackClock,
     map: Option<Res<crate::rooms::CurrentMap>>,
+    mode: Res<crate::camera::CameraMode>,
     camera: Single<(&Camera, &GlobalTransform), With<crate::camera::CameraRig>>,
     world_ui: Single<(Entity, &InheritedVisibility), With<WorldUi>>,
     mut fighters: Query<(
@@ -314,7 +374,7 @@ fn draw_bars(
         &AttackState,
         Has<Me>,
         (Option<&MaxHealth>, Has<Elite>, Option<&Relation>),
-        (&mut HealthTrail, &mut BarSight),
+        (&mut HealthTrail, &mut StaminaTrail, &mut BarSight),
         (Option<&arena_shared::protocol::Stamina>, Option<&crate::render::PredictedWalk>),
     )>,
     mut rects: ResMut<Rects>,
@@ -325,11 +385,19 @@ fn draw_bars(
     rects.over(world_ui);
     let now = time.elapsed_secs();
     let eye = camera_transform.translation();
+    let eyes = mode.through_my_eyes();
     shown.clear();
-    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut sight), (stamina, predicted)) in &mut fighters {
+    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut stamina_trail, mut sight), (stamina, predicted)) in &mut fighters {
+        let trail = &mut trail.0;
         let max_hp = max.map_or(class.def().max_hp, |m| m.0);
         let health_fraction = health.map_or(1.0, |h| h.0 as f32 / max_hp as f32);
-        update_trail(&mut trail, health_fraction, crit_at.map(|c| c.0), now, time.delta_secs());
+        update_trail(trail, health_fraction, crit_at.map(|c| c.0), now, time.delta_secs(), 0.0);
+        // As our fighter is predicted to have it, like the bar in the corner frame; its trail
+        // holds for a roll's chunk and only follows a sprint's drain.
+        let stamina = is_me.then(|| predicted.map(|predicted| predicted.stamina).or(stamina.map(|stamina| stamina.left))).flatten();
+        if let Some(left) = stamina {
+            update_trail(&mut stamina_trail.0, left, None, now, time.delta_secs(), STAMINA_CHUNK);
+        }
         let alive = health.is_none_or(Health::alive);
         let height = crate::rig::drawn_size(*class, elite);
         let over = bar_point(body, height);
@@ -340,14 +408,15 @@ fn draw_bars(
                 }
                 sight.0 == Some(true)
             });
-        let Some(middle) = over_bar(camera, camera_transform, body, height).filter(|_| alive && !hidden && world_ui_shown.get()) else { continue };
-        let size = bar_size(*class, elite);
-        let (start, hold) = if trail.crit { (palette::TORCH_FLAME, CRIT_TRAIL_HOLD) } else { (Color::WHITE, TRAIL_HOLD) };
-        let pale = ((now - trail.hit_at) / hold).min(1.0);
+        // Ours through our own eyes: on the screen, not over the head the camera is in.
+        let on_hud = is_me && eyes;
+        let place = if on_hud { camera.logical_viewport_size().map(hud_bar_middle) } else { over_bar(camera, camera_transform, body, height) };
+        let Some(middle) = place.filter(|_| alive && !hidden && world_ui_shown.get()) else { continue };
+        let size = if on_hud { HUD_BAR_SIZE } else { bar_size(*class, elite) };
         // The attack timer, once the attack has gone off (the windup only shows in the fighter,
         // and a cancelled one shows nothing): full as it goes off, draining from the right until
         // the next attack may start.
-        let cast = attack.swing.filter(|_| attack.released()).map(|swing| 1.0 - swing.cooldown_progress(clock.now(is_me), &class.def().attack));
+        let cast = attack.swing.filter(|_| CAST_BAR_SHOWN && attack.released()).map(|swing| 1.0 - swing.cooldown_progress(clock.now(is_me), &class.def().attack));
         let bar = Bar {
             middle,
             size,
@@ -355,14 +424,19 @@ fn draw_bars(
             health: health_fraction,
             trail: trail.fraction,
             fill_color: relation.copied().unwrap_or(Relation::of(is_me, false)).color().into(),
-            trail_color: start.mix(&palette::SUN, pale).into(),
+            trail_color: trail.color(now).into(),
             per_tick: tick_every(max_hp, size.x),
             max_hp,
             cast,
-            // As our fighter is predicted to have it, like the bar in the corner frame.
-            stamina: is_me.then(|| predicted.map(|predicted| predicted.stamina).or(stamina.map(|stamina| stamina.left))).flatten(),
+            stamina: stamina.map(|left| StaminaBar {
+                left,
+                trail: stamina_trail.0.fraction,
+                trail_color: stamina_trail.0.color(now).into(),
+                height: if on_hud { HUD_STAMINA_BAR_HEIGHT } else { STAMINA_BAR_HEIGHT },
+            }),
         };
-        shown.push((eye.distance(over), bar));
+        // The nearest are drawn last, over the rest: ours on the screen as the nearest of all.
+        shown.push((if on_hud { 0.0 } else { eye.distance(over) }, bar));
     }
     shown.sort_by(|a, b| b.0.total_cmp(&a.0));
     let scale = camera.target_scaling_factor().unwrap_or(1.0);
@@ -428,11 +502,14 @@ fn draw_bar(rects: &mut Rects, bar: &Bar, inks: &BarInks, scale: f32) {
     }
     // Our stamina right under it, as wide: always there, so what's left is seen at a glance.
     let mut under = bar.size.y;
-    if let Some(stamina) = bar.stamina {
+    if let Some(stamina) = &bar.stamina {
         let top = Vec2::new(0.0, under);
-        frame(&mut rect, top, top + Vec2::new(bar.size.x, STAMINA_BAR_HEIGHT));
-        rect(top + 1.0, top + Vec2::new(1.0 + (bar.size.x - 2.0) * stamina.clamp(0.0, 1.0), STAMINA_BAR_HEIGHT - 1.0), inks.stamina);
-        under += STAMINA_BAR_HEIGHT - 1.0;
+        frame(&mut rect, top, top + Vec2::new(bar.size.x, stamina.height));
+        let filled = |fraction: f32| top + Vec2::new(1.0 + (bar.size.x - 2.0) * fraction.clamp(0.0, 1.0), stamina.height - 1.0);
+        // What was just spent behind what's left, as the health bar has what was just lost.
+        rect(top + 1.0, filled(stamina.trail), stamina.trail_color);
+        rect(top + 1.0, filled(stamina.left), inks.stamina);
+        under += stamina.height - 1.0;
     }
     // Hanging right under that, as wide; pale, so it never reads as a (colored) health bar.
     if let Some(cast) = bar.cast {
@@ -445,9 +522,12 @@ fn draw_bar(rects: &mut Rects, bar: &Bar, inks: &BarInks, scale: f32) {
 /// Move a bar's trail along: up with the health at once (a heal or respawn), held where it was
 /// for `TRAIL_HOLD` after each hit (`CRIT_TRAIL_HOLD` while it shows a crit), then draining
 /// down to the health. A crit can be seen a frame apart from its health drop (they're separate
-/// components), so it starts the hold over too.
-fn update_trail(trail: &mut HealthTrail, health: f32, crit_at: Option<f32>, now: f32, dt: f32) {
-    if health < trail.last {
+/// components), so it starts the hold over too. Only a drop of more than `chunk` since last
+/// frame is a hit to hold for (none for health: any drop is): a smaller one, a bar draining
+/// step by step, the trail only follows down, a thin edge behind the fill, without the hold
+/// starting over with every step.
+fn update_trail(trail: &mut Trail, health: f32, crit_at: Option<f32>, now: f32, dt: f32, chunk: f32) {
+    if health < trail.last && trail.last - health >= chunk {
         trail.hit_at = now;
     }
     trail.last = health;
@@ -697,6 +777,73 @@ mod tests {
         // How far off straight up differs from hit to hit.
         let (least, most) = throws.iter().map(|throw| throw.x.abs()).fold((f32::INFINITY, 0.0f32), |(lo, hi), x| (lo.min(x), hi.max(x)));
         assert!(most - least > (NUMBER_TILT.1 - NUMBER_TILT.0).sin() * NUMBER_THROW * 0.8);
+    }
+
+    /// A bar's trail and the bar itself, frame by frame at 60 a second, as the bar is `left` full
+    /// at each time (seconds): `(time, left, trail)`.
+    fn trailed(seconds: f32, chunk: f32, left: impl Fn(f32) -> f32) -> Vec<(f32, f32, f32)> {
+        let (mut trail, dt) = (Trail::FULL, 1.0 / 60.0);
+        // Long after anything before it, as a fight is.
+        let start = 100.0;
+        (0..(seconds / dt) as u32)
+            .map(|frame| {
+                let at = frame as f32 * dt;
+                update_trail(&mut trail, left(at), None, start + at, dt, chunk);
+                (at, left(at), trail.fraction)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_chunk_spent_holds_on_the_trail_and_then_drains_to_what_is_left() {
+        use arena_shared::config::ROLL_COST;
+        // A roll's cost, half a second in.
+        let run = trailed(2.0, STAMINA_CHUNK, |at| if at < 0.5 { 1.0 } else { 1.0 - ROLL_COST });
+        for &(at, left, trail) in &run {
+            assert!(trail >= left, "the trail is under the bar at {at}");
+            if (0.5..0.5 + TRAIL_HOLD - 0.02).contains(&at) {
+                assert_eq!(trail, 1.0, "the chunk isn't held at {at}");
+            }
+        }
+        let after = |seconds: f32| run.iter().find(|(at, ..)| *at >= 0.5 + TRAIL_HOLD + seconds).unwrap().2;
+        assert!(after(0.1) < 1.0 && after(0.1) > 1.0 - ROLL_COST, "not draining after the hold");
+        assert_eq!(run.last().unwrap().2, 1.0 - ROLL_COST, "the trail never closed");
+    }
+
+    #[test]
+    fn a_steady_drain_is_followed_by_a_thin_edge_and_a_refill_by_none() {
+        use arena_shared::config::{SPRINT_TICKS, STAMINA_REFILL_TICKS};
+        // A sprint from a full bar till it's empty, tick by tick as the bar is stepped, then
+        // filling again.
+        let (per_tick, hz) = (1.0 / SPRINT_TICKS as f32, TICK_HZ as f32);
+        let emptied = SPRINT_TICKS as f32 / hz;
+        let run = trailed(emptied + 1.0, STAMINA_CHUNK, |at| {
+            if at < emptied { 1.0 - (at * hz).floor() * per_tick } else { ((at - emptied) * hz).floor() / STAMINA_REFILL_TICKS as f32 }
+        });
+        // The edge it settles to: what's spent in the time the trail takes to close.
+        let edge = hz * per_tick / TRAIL_DRAIN;
+        for &(at, left, trail) in &run {
+            assert!(trail >= left, "the trail is under the bar at {at}");
+            if at < emptied {
+                assert!(trail - left < edge * 2.0, "a trail {} of the bar wide behind a sprint at {at}", trail - left);
+            } else if at > emptied + 0.5 {
+                assert_eq!(trail, left, "a trail behind a bar filling at {at}");
+            }
+        }
+        assert!(run.iter().any(|(at, left, trail)| *at < emptied && trail - left > edge / 2.0), "no edge behind a sprint");
+        // The edge never stands still while the bar goes on down: no hold started over.
+        assert!(run.windows(2).filter(|w| w[1].0 > 0.2 && w[1].0 < emptied).all(|w| w[1].2 < w[0].2), "the trail stood still behind a sprint");
+    }
+
+    #[test]
+    fn any_health_lost_holds_on_the_trail_however_little() {
+        // A burn: a little health every frame for a second.
+        let run = trailed(1.0, 0.0, |at| 1.0 - at * 0.1);
+        assert!(run.iter().all(|&(_, _, trail)| trail == 1.0), "the trail drained between hits");
+        // And once it stops, it holds and then closes.
+        let run = trailed(2.0, 0.0, |at| 1.0 - at.min(0.5) * 0.1);
+        assert_eq!(run.iter().find(|(at, ..)| *at >= 0.5 + TRAIL_HOLD - 0.03).unwrap().2, 1.0);
+        assert_eq!(run.last().unwrap().2, 0.95);
     }
 
     #[test]
