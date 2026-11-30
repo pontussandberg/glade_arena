@@ -27,7 +27,7 @@ pub(crate) const PRACTICE_ZOMBIE_SPEED: f32 = 0.5;
 
 /// A zombie standing `at` in `room` at `now`, coming for whoever's nearest. It thinks as the
 /// waves' monsters do (`brain::think`), with a monster's mind worth no bounty: by its route,
-/// through water that's waded, up to one on a roof, and moved if it stands stuck.
+/// through water that's waded, up to one on a roof, and moved if it has no way to it for long.
 pub(crate) fn spawn_zombie(commands: &mut Commands, id: PeerId, room: InRoom, at: Vec2, now: u32) -> Entity {
     let class = zombie_class();
     commands.spawn((Name::from("Zombie"), Zombie, Mob::new(class, now, 0, None), fighter(id, class, room, Team(ZOMBIES), at), PlayerInput::default())).id()

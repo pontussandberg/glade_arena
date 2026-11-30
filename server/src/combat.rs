@@ -380,7 +380,7 @@ pub(super) fn shove(mut commands: Commands, lobby: Res<Lobby>, mut shoved: Query
     for (entity, mut pos, motion, room, mut shove) in &mut shoved {
         let step = shove.left.min(SHOVE_SPEED * TICK_DT);
         let next = pos.0 + shove.dir * step;
-        if lobby.map(room).line_walkable_at(pos.0, next, motion.height) {
+        if lobby.map(room).shove_walkable_at(pos.0, next, motion.height) {
             pos.0 = next;
             shove.left -= step;
         } else {
