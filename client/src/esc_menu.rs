@@ -84,6 +84,7 @@ fn show_menu(
     }
     desired.0 = default();
     let practice = room.0.as_ref().is_none_or(|r| r.practice);
+    let solo = room.0.as_ref().is_some_and(|r| r.solo);
     let title = match &room.0 {
         Some(r) if !r.practice => format!("{}  ·  {}", r.name, r.mode.label()),
         _ => "Practice".to_string(),
@@ -112,6 +113,9 @@ fn show_menu(
             let quiet = |label: &'static str| button(label, 16.0, palette::ui::PANEL, palette::ui::TEXT, palette::ui::MUTED.with_alpha(0.5));
             if practice {
                 menu.spawn((LeaveButton, quiet("Leave practice")));
+            } else if solo {
+                // A run of one's own has no lobby to step out to: it's fought or left.
+                menu.spawn((LeaveButton, quiet("Leave the run")));
             } else {
                 menu.spawn((LobbyButton, quiet("Back to the lobby")));
                 menu.spawn((LeaveButton, quiet("Leave the lobby")));
