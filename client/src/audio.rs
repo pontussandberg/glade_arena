@@ -412,11 +412,11 @@ fn windup_sounds(
 
 /// Every dash nearby sounds as the figure dashing does: plate on the move, cloth, a gale.
 fn dash_sounds(
-    dashes: Query<(Entity, &arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, &arena_shared::protocol::Dashing), Changed<arena_shared::protocol::Dashing>>,
+    dashes: Query<(Entity, &arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, &arena_shared::protocol::Dashing, Option<&arena_shared::protocol::PlayerId>), Changed<arena_shared::protocol::Dashing>>,
     mut queue: ResMut<SoundQueue>,
     mut heard: Local<bevy::platform::collections::HashMap<Entity, u32>>,
 ) {
-    for (dasher, pos, class, dashing) in &dashes {
+    for (dasher, pos, class, dashing, id) in &dashes {
         let Some(dash) = dashing.0 else { continue };
         // Changed fires every tick of the dash: only its first sounds.
         if heard.insert(dasher, dash.started_at) == Some(dash.started_at) {
@@ -426,7 +426,7 @@ fn dash_sounds(
             "revenant" => DashVoice::Spectral,
             _ => DashVoice::Air,
         };
-        queue.add(Sfx::Dash(voice), 0.6).from(pos.0, Reach::Combat);
+        queue.add(Sfx::Dash(voice), 0.6).from(pos.0, Reach::Combat).by(id.map(|id| id.0));
     }
 }
 
@@ -435,11 +435,11 @@ fn dash_sounds(
 /// lower; a monster's shuffle is softer still.
 fn footstep_sounds(
     map: Res<crate::rooms::CurrentMap>,
-    steps: Query<(&arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, Has<crate::Me>, Ref<crate::rig::Footfalls>), Changed<crate::rig::Footfalls>>,
+    steps: Query<(&arena_shared::protocol::Pos, &arena_shared::protocol::ClassId, Has<crate::Me>, Ref<crate::rig::Footfalls>, Option<&arena_shared::protocol::PlayerId>), Changed<crate::rig::Footfalls>>,
     mut queue: ResMut<SoundQueue>,
 ) {
     use arena_shared::map::{Map, Tile};
-    for (pos, class, is_me, footfalls) in &steps {
+    for (pos, class, is_me, footfalls, id) in &steps {
         // A figure just given its count has taken no step.
         if footfalls.is_added() {
             continue;
@@ -451,7 +451,8 @@ fn footstep_sounds(
         };
         let def = class.def();
         let gain = if is_me { 0.3 } else { 0.26 * if def.mob.is_some() { 0.6 } else { 1.0 } };
-        queue.add(Sfx::Step(surface), gain).from(pos.0, Reach::Small).pitched((1.0 / def.size()).clamp(0.75, 1.25));
+        // Whose, so our own steps are ours (`Sound::by`): they start however full the mix is.
+        queue.add(Sfx::Step(surface), gain).from(pos.0, Reach::Small).pitched((1.0 / def.size()).clamp(0.75, 1.25)).by(id.map(|id| id.0));
     }
 }
 
@@ -501,7 +502,7 @@ mod web {
     use super::*;
 
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::rc::Rc;
 
     use wasm_bindgen::{JsCast, JsValue};
@@ -564,8 +565,9 @@ mod web {
         ambience_on: bool,
         /// Windup sounds lingering until their attack goes off, by whose (`Sound::voice`).
         lingering: HashMap<lightyear::prelude::PeerId, Lingering>,
-        /// When each sound of the last `VOICE_SECONDS` was started (`MOST_VOICES`).
-        started: std::collections::VecDeque<f64>,
+        /// When each sound started (or starts, for one due later), kept for `VOICE_SECONDS`
+        /// after (`MOST_VOICES`).
+        started: VecDeque<f64>,
     }
 
     /// A windup's sound still playing, waiting on its release: its source and its level.
@@ -683,6 +685,7 @@ mod web {
         // Each placed round us: as loud as it is from here, off to its side. One that happens
         // somewhere is heard only with us somewhere to hear it from.
         let (ear, mine) = me.single().ok().map_or((None, None), |(pos, id)| (Some(pos.0), Some(id.0)));
+        let by_us = |sound: &Sound| sound.by.is_some() && sound.by == mine;
         // The camera's right along the ground, unshaken.
         let right = camera.ground_axes().1;
         let mut placed: Vec<(&Sound, f32, Place)> = sounds
@@ -692,7 +695,7 @@ mod web {
                     None => (sound.gain, Place::HERE),
                     Some((at, reach)) => {
                         let ear = ear?;
-                        let reach = if sound.by.is_some() && sound.by == mine { Reach::Own } else { reach };
+                        let reach = if by_us(sound) { Reach::Own } else { reach };
                         (sound.gain * heard(at.distance(ear), reach), Place::of(at - ear, right))
                     }
                 };
@@ -715,14 +718,26 @@ mod web {
             chosen.push((sound, gain.min(1.0), sound.delay as f64 + k as f64 * STAGGER, place));
         }
         // No more at once than `MOST_VOICES`: the loudest of these, as many as there's room for.
+        // Ours always start (our own doing, and what's ours alone: a horn, our heart, a blow we
+        // take), however full it is: the fight's din mustn't silence them.
+        let ours = |sound: &Sound| sound.at.is_none() || by_us(sound);
+        // Each counted from when it starts, so one due later counts while it's heard.
         let now = out.ctx.current_time();
-        while out.started.front().is_some_and(|at| now - at > VOICE_SECONDS) {
-            out.started.pop_front();
+        out.started.retain(|&at| now - at <= VOICE_SECONDS);
+        chosen.sort_by(|a, b| ours(b.0).cmp(&ours(a.0)).then(b.1.total_cmp(&a.1)));
+        let room = MOST_VOICES.saturating_sub(out.started.len());
+        let keep = room.max(chosen.iter().filter(|c| ours(c.0)).count()).min(chosen.len());
+        // A cast that doesn't start still ends its windup's crackle, or it'd sound on unended
+        // (before what starts, so a windup begun this frame isn't the one hushed).
+        for (sound, ..) in chosen.drain(keep..) {
+            if sound.kind == Sfx::FrostCast
+                && let Some(by) = sound.by
+            {
+                out.hush(by);
+            }
         }
-        chosen.sort_by(|a, b| b.1.total_cmp(&a.1));
-        chosen.truncate(MOST_VOICES.saturating_sub(out.started.len()));
         for (sound, gain, delay, place) in chosen {
-            out.started.push_back(now);
+            out.started.push_back(now + delay);
             out.play(sound, gain, delay, place);
         }
     }
