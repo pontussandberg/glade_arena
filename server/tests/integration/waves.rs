@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+use arena_client::ChosenClass;
 use arena_client::bot::BotPlugin;
 use arena_client::rooms::{CurrentRoom, Me as Guest};
 use arena_shared::items::{Item, Satchel};
@@ -823,6 +824,30 @@ fn practice_places_a_horde_of_slow_zombies() {
     assert!(placed.iter().all(|z| z.distance(me) > 0.5), "one on top of us: {placed:?}");
 }
 
+/// Practice places no more zombies than a room holds: two hordes asked for one after the other
+/// come to the most there may be, the second cut short, and none come of a third.
+#[test]
+fn practice_places_no_more_zombies_than_a_room_holds() {
+    let mut p = Party::new(5852, "revenant", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && player::<Health>(&mut p.server, 1).is_some());
+    let shop = MapId::Crossing.map().shop.unwrap();
+    let me = open_near(MapId::Crossing, shop + Vec2::new(-1.0, 0.0));
+    let at = open_near(MapId::Crossing, me + Vec2::new(0.0, -12.0));
+    place(&mut p.server, 1, me);
+    let zombies = |p: &mut Party| {
+        let world = p.server.world_mut();
+        world.query::<&Team>().iter(world).filter(|t| t.0 == ZOMBIES).count()
+    };
+    p.ask(RoomRequest::PlaceZombies { at, count: 120 });
+    p.ask(RoomRequest::PlaceZombies { at, count: 120 });
+    p.until(Duration::from_secs(5), "a room's worth of zombies", |p| zombies(p) == 200);
+    p.ask(RoomRequest::PlaceZombies { at, count: 10 });
+    let end = Instant::now() + Duration::from_millis(500);
+    p.until(Duration::from_secs(2), "a while gone by", |_| Instant::now() >= end);
+    assert_eq!(zombies(&mut p), 200, "more than a room holds");
+}
+
 /// In practice the shop sets our attack speed: an attack started after starts that much faster
 /// (`Swing::haste`), within its bounds.
 #[test]
@@ -977,6 +1002,38 @@ fn unreadying_gives_the_shop_its_time_back() {
     assert!(secs(&p).is_some(), "the wave came anyway");
 }
 
+/// A run of one's own is made before its player has picked who to play: the first shop's time
+/// waits for them, and runs from when they're in.
+#[test]
+fn the_first_shop_waits_for_a_fighter() {
+    let server = start_server(5911, |_| {});
+    let client = start_guest_with(1, 5911, "revenant", |client| {
+        client.insert_resource(ChosenClass(None));
+    });
+    let mut p = Party { server, client };
+    p.until(Duration::from_secs(15), "welcomed", |p| p.client.world().get_resource::<Guest>().is_some());
+    p.ask(RoomRequest::PlaySolo);
+    p.until(Duration::from_secs(5), "in the run", |p| p.run().is_some());
+    let secs = |p: &Party| match p.run().map(|r| r.phase) {
+        Some(Phase::Shop { secs_left }) => Some(secs_left),
+        _ => None,
+    };
+    let open = secs(&p).expect("it opens with the shop");
+    // Still picking: the shop's time stands.
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        p.update();
+    }
+    assert!(player::<Health>(&mut p.server, 1).is_none(), "a fighter with no class picked");
+    assert_eq!(secs(&p), Some(open), "the shop's time ran with no one in");
+    // Picked and in: it runs from there.
+    p.client.world_mut().resource_mut::<ChosenClass>().0 = Some(class_id("revenant"));
+    p.until(Duration::from_secs(10), "in the arena", |p| player::<Health>(&mut p.server, 1).is_some());
+    p.until(Duration::from_secs(5), "the shop's time running", |p| secs(p).is_some_and(|s| s < open));
+    let left = secs(&p).unwrap();
+    assert!(left + 2 >= open, "the shop's time didn't run from the fighter coming in: {left}s of {open}s");
+}
+
 /// With no team (practice), your own decoy is still yours: your kegs go for the dummy, never it.
 #[test]
 fn your_decoy_is_never_your_foe() {
@@ -1069,4 +1126,61 @@ fn a_run_left_under_way_makes_the_leaderboards() {
         p.update();
     }
     assert_eq!(boards(&p)[0].party[0].0, "Tester");
+}
+
+/// A lobby's lost run shows its end a while, then everyone is back in the lobby: the room not
+/// started, no run, no one ready, the fighters and monsters gone (the merchant stays). The
+/// leader starts again, into a fresh run with a fresh satchel.
+#[test]
+fn a_lobbys_lost_run_ends_back_in_the_lobby() {
+    let mut p = Party::new(5853, "javelinist", false);
+    p.ask(RoomRequest::Create { name: "Waves".into(), mode: Mode::Waves, map: MapId::Hold, password: None });
+    p.until(Duration::from_secs(5), "in the room", |p| p.room().is_some());
+    p.ask(RoomRequest::Ready(true));
+    p.until(Duration::from_secs(5), "ready in the lobby", |p| p.room().is_some_and(|r| r.members[0].ready));
+    p.ask(RoomRequest::Start);
+    p.until(Duration::from_secs(10), "in the arena with gold", |p| p.satchel().is_some_and(|s| s.gold > 0));
+    let fresh = p.satchel().unwrap();
+    p.to_the_shop();
+    p.ask(RoomRequest::Buy(Item::StormCoil));
+    p.until(Duration::from_secs(3), "bought", |p| p.satchel().is_some_and(|s| s.level(Item::StormCoil) == 1));
+    p.ask(RoomRequest::Ready(true));
+    p.until(Duration::from_secs(8), "the wave comes", |p| p.run().is_some_and(|r| r.phase == Phase::Fight));
+    // On its last breath, put by the first monster out: the first blow brings it down, and the
+    // run with it.
+    let mut met = false;
+    p.until(Duration::from_secs(90), "the run lost", |p| {
+        let world = p.server.world_mut();
+        let monster = world.query::<(&Team, &Pos)>().iter(world).find(|(team, _)| team.0 == ZOMBIES).map(|(_, pos)| pos.0);
+        for (id, mut health, mut pos) in world.query::<(&PlayerId, &mut Health, &mut Pos)>().iter_mut(world) {
+            if id.0 == peer(1) && health.0 > 1 {
+                health.0 = 1;
+            }
+            if id.0 == peer(1)
+                && !met
+                && let Some(monster) = monster
+            {
+                pos.0 = open_near(MapId::Hold, monster);
+                met = true;
+            }
+        }
+        p.run().is_some_and(|r| matches!(r.phase, Phase::Over { .. }))
+    });
+    assert!(p.room().unwrap().started, "the end is shown before the lobby");
+    p.until(Duration::from_secs(15), "back in the lobby", |p| p.room().is_some_and(|r| !r.started));
+    let room = p.room().unwrap();
+    assert!(room.run.is_none(), "the lost run is still the room's: {:?}", room.run);
+    assert!(!room.members[0].ready && !room.members[0].in_arena, "still ready or in the arena: {:?}", room.members[0]);
+    assert!(player::<Health>(&mut p.server, 1).is_none(), "our fighter is still in the arena");
+    let world = p.server.world_mut();
+    let fighters = world.query_filtered::<(), (With<PlayerId>, Without<Shopkeeper>)>().iter(world).count();
+    let shots = world.query_filtered::<(), With<Projectile>>().iter(world).count();
+    assert_eq!((fighters, shots), (0, 0), "fighters or shots left in the arena");
+    assert!(merchant_out(&mut p.server), "the merchant went with the match");
+    // Again: a new run from the first wave, with what a run starts with and nothing bought before.
+    p.ask(RoomRequest::Start);
+    p.until(Duration::from_secs(10), "in the arena again, with a fresh satchel", |p| p.room().is_some_and(|r| r.started) && p.satchel() == Some(fresh));
+    let run = p.run().expect("a run");
+    assert_eq!(run.wave, 1);
+    assert!(matches!(run.phase, Phase::Shop { .. }), "it opens with the shop: {:?}", run.phase);
 }

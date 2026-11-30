@@ -103,12 +103,11 @@ impl Dash {
 const STRIDE: f32 = 0.2;
 
 /// Whether a dasher with its feet `feet` high can go straight from `a` to `b`: checked a stride
-/// at a time, each from what the one before came onto. A step is let rise as much as it's long,
-/// and a dash's is long: taken whole, it went straight up a sheer face as tall as that. In
-/// strides it goes up a ramp or steps, as a walk does, and stops at a face.
-fn way_clear(map: &Map, a: Vec2, b: Vec2, feet: f32) -> bool {
+/// at a time, each from what the one before came onto. A step is let rise by its length
+/// (`CLIMB`), and a dash's is long: taken whole, it went straight up a sheer face as tall as
+/// that let it. In strides it goes up a ramp or steps, as a walk does, and stops at a face.
+fn way_clear(map: &Map, a: Vec2, b: Vec2, mut feet: f32) -> bool {
     let strides = ((b - a).length() / STRIDE).ceil().max(1.0) as u32;
-    let mut feet = feet;
     (0..strides).all(|n| {
         let (from, to) = (a.lerp(b, n as f32 / strides as f32), a.lerp(b, (n + 1) as f32 / strides as f32));
         let clear = map.line_walkable_at(from, to, feet);
@@ -150,8 +149,8 @@ mod tests {
     use super::*;
     use crate::map::MapId;
 
-    /// A step is let rise as much as it's long, and a dash's first is long: taken whole it went
-    /// straight up a face too steep to walk, as long as the face was no taller than the step.
+    /// A step is let rise by its length (`CLIMB`), and a dash's first is long: taken whole it
+    /// went straight up a face too steep to walk, as long as the face was no taller than that.
     #[test]
     fn a_dash_stops_at_a_face_its_step_is_long_enough_to_have_gone_up() {
         // Somewhere a step as long as a dash's stands well higher at its far end: not walked up,

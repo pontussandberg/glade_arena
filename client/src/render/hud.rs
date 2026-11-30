@@ -261,7 +261,7 @@ pub(super) fn update_status(
     let Ok((link, connected, disconnected)) = client.single() else { return };
     let mut text = String::new();
     if let Some(disconnected) = disconnected {
-        let _ = write!(text, "DISCONNECTED ({}). Reload the page to rejoin.", disconnected.reason);
+        let _ = write!(text, "DISCONNECTED ({}). Trying again; reload the page if it doesn't come back.", disconnected.reason);
     } else if !connected {
         text.push_str("connecting...");
     } else {

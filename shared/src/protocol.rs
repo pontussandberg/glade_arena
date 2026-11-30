@@ -320,20 +320,36 @@ impl Chilled {
     /// A hit at `now` applies `chill`, from the next tick. Its slow is kept beside the others
     /// running, for its own time: one as strong as it already there is renewed instead, and
     /// with no place left it takes the place of the one that would matter least (over already,
-    /// or else the weakest). A root extends a running one.
+    /// else outdone by another that's as strong and lasts as long, else the weakest). A root
+    /// extends a running one.
     pub fn apply(&mut self, chill: Chill, now: u32) {
         if chill.slow > 0.0 && chill.slow_ticks > 0 {
             let next = now as TickTime + 1.0;
+            // Outdone: another running is at least as strong and lasts at least as long, so this
+            // one is never the one that slows, and losing it loses nothing.
+            let outdone = |i: usize| {
+                let slow = self.slows[i];
+                (0..SLOWS).any(|j| {
+                    let other = self.slows[j];
+                    j != i && other.span.covers(next) && other.by >= slow.by && other.span.until >= slow.span.until
+                })
+            };
             let place = match self.slows.iter().position(|slow| slow.by == chill.slow && slow.span.covers(next)) {
                 Some(same) => same,
                 None => {
-                    // Over ones first (they count as no slow at all), then the weakest.
-                    let weight = |slow: &Slow| if slow.span.covers(next) { slow.by } else { 0.0 };
-                    (0..SLOWS).min_by(|a, b| weight(&self.slows[*a]).total_cmp(&weight(&self.slows[*b]))).unwrap_or(0)
+                    // Over ones first (they count as no slow at all), then outdone ones, then the weakest.
+                    let rank = |i: usize| {
+                        let slow = self.slows[i];
+                        if !slow.span.covers(next) { (0, 0.0) } else if outdone(i) { (1, slow.by) } else { (2, slow.by) }
+                    };
+                    (0..SLOWS).min_by(|a, b| {
+                        let (a, b) = (rank(*a), rank(*b));
+                        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                    }).unwrap_or(0)
                 }
             };
             let kept = self.slows[place];
-            let stronger_runs = kept.span.covers(next) && kept.by > chill.slow;
+            let stronger_runs = kept.span.covers(next) && kept.by > chill.slow && !outdone(place);
             if !stronger_runs {
                 let span = if kept.by == chill.slow { kept.span } else { Span::default() };
                 self.slows[place] = Slow { by: chill.slow, span: span.renewed(now, chill.slow_ticks) };
@@ -429,15 +445,19 @@ impl Frenzy {
     /// frenzy still running (up to `FRENZY_MOST`), a first kill's otherwise; lasting from now.
     pub fn after_kill(&self, now: u32) -> Frenzy {
         use crate::config::{FRENZY_BASE, FRENZY_MOST, FRENZY_PER_KILL, FRENZY_TICKS};
-        let running = self.steady && now < self.until;
-        let strength = if running { (self.strength + FRENZY_PER_KILL).min(FRENZY_MOST) } else { FRENZY_BASE };
+        let strength = if self.building(now as TickTime) { (self.strength + FRENZY_PER_KILL).min(FRENZY_MOST) } else { FRENZY_BASE };
         Frenzy { from: now, until: now + FRENZY_TICKS, strength, steady: true }
+    }
+
+    /// Whether it's a kill frenzy still running at `tick`, one the next kill builds on.
+    pub fn building(&self, tick: TickTime) -> bool {
+        self.steady && self.left(tick) > 0.0
     }
 
     /// How many kills a kill frenzy running at `tick` is built of (0: none is).
     pub fn kills(&self, tick: TickTime) -> u32 {
         use crate::config::{FRENZY_BASE, FRENZY_PER_KILL};
-        if !self.steady || self.at(tick) == 0.0 { 0 } else { 1 + ((self.strength - FRENZY_BASE) / FRENZY_PER_KILL).round() as u32 }
+        if !self.building(tick) { 0 } else { 1 + ((self.strength - FRENZY_BASE) / FRENZY_PER_KILL).round() as u32 }
     }
 
     /// How much of its time is left at `tick`, from 1 as it starts to 0 as it ends.
@@ -910,10 +930,12 @@ impl PlayerCommand {
 pub struct ChooseClass(pub ClassId);
 
 /// First thing after connecting: who we were last time (kept by the browser), to be called that
-/// again if the name is free. The server answers `LobbyEvent::Welcome`.
+/// again if the name is free, and the key we were given then (`LobbyEvent::Welcome`), to be let
+/// back into a place held for us. The server answers `LobbyEvent::Welcome`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Hello {
     pub guest_name: Option<String>,
+    pub rejoin: Option<u64>,
 }
 
 /// Asks about rooms, from the browser or a room's lobby. The server answers with
@@ -974,8 +996,10 @@ pub enum RoomRequest {
 /// What the server tells a client about guests and rooms.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum LobbyEvent {
-    /// Who we are, for as long as we're connected.
-    Welcome { guest_id: u32, name: String },
+    /// Who we are, for as long as we're connected: with a key known only to us, which lets us
+    /// back into our place if it's held for us after the connection drops (`Hello::rejoin`), and
+    /// whether we're back in such a place now (if not, we're a new guest, in no room).
+    Welcome { guest_id: u32, name: String, rejoin: u64, resumed: bool },
     /// Every room, while we're in the browser: on arrival and whenever it changes.
     RoomList(Vec<RoomSummary>),
     /// The room we're in, whenever anything in it changes.
