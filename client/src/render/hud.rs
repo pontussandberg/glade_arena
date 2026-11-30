@@ -262,7 +262,7 @@ pub(super) fn update_status(
     let Ok((link, connected, disconnected)) = client.single() else { return };
     let mut text = String::new();
     if let Some(why) = &turned_away.0 {
-        let _ = write!(text, "DISCONNECTED. {why}.");
+        let _ = write!(text, "{}{why}.", if disconnected.is_some() { "DISCONNECTED. " } else { "TURNED AWAY. " });
     } else if let Some(disconnected) = disconnected {
         let _ = write!(text, "DISCONNECTED ({}). Trying again; reload the page if it doesn't come back.", disconnected.reason);
     } else if !connected {

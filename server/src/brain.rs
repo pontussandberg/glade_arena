@@ -63,6 +63,9 @@ pub(crate) struct Mob {
     pursuit: Pursuit,
     /// Since when it has had no way to its prey (`no_way`, `STUCK_TICKS`).
     no_way_since: u32,
+    /// Which way its walks have taken it of late, on the whole (`HEADING_EASE`): short when they
+    /// keep turning back on themselves.
+    heading: Vec2,
 }
 
 /// How long a monster may have no way to its prey (`no_way`), without fighting it, before it's
@@ -74,15 +77,25 @@ pub(crate) struct Mob {
 const STUCK_TICKS: u32 = 20 * TICK_HZ as u32;
 const STUCK_LAIR_AWAY: f32 = 2.0;
 
+/// How much of a monster's heading (`Mob::heading`) each tick's walk makes up, and how much of
+/// one it must keep for a walk to be a way (`no_way`).
+const HEADING_EASE: f32 = 0.05;
+const HEADING_KEPT: f32 = 0.5;
+
 /// Whether a monster after its prey has no way to it this tick, going by what its pursuit told
 /// it to do (`Pursuit::act`): nothing (no route on foot, nowhere to climb from, a climb given
 /// up), or a walk into something, its step one the map lets it take no part of (`steps`: the
-/// step, as the sim walks it). A step or a climb the map allows is a way, however little the
-/// crowd round it lets it get on: waiting behind the others is never being stuck.
-fn no_way(act: Act, steps: impl FnOnce(Vec2) -> bool) -> bool {
-    match act {
+/// step, as the sim walks it), or a walk back the way it came, over and over: pacing on the
+/// spot, its `heading` gone short, every step clear but none getting it anywhere. A step or a
+/// climb the map allows is a way, however little the crowd round it lets it get on: waiting
+/// behind the others, pressing on toward its prey, it keeps its heading, and it's never stuck.
+/// Once it has fallen off a climb it gave up (`fell`: `Pursuit::fell`), nothing it does is,
+/// till it has a route on foot or stands by its prey: walking back to climb again, and the
+/// climb, would otherwise start the clock again each time round.
+fn no_way(act: Act, fell: bool, heading: Vec2, steps: impl FnOnce(Vec2) -> bool) -> bool {
+    fell || match act {
         Act::Idle => true,
-        Act::Walk(dir) => !steps(dir),
+        Act::Walk(dir) => heading.length() < HEADING_KEPT || !steps(dir),
         Act::Climb(..) => false,
     }
 }
@@ -147,11 +160,11 @@ impl Mob {
         let tricks = def.map_or(&[][..], |m| &m.tricks[..]);
         // Each trick's first go comes a while in, not all at once.
         let ready_at = tricks.iter().map(|trick| now + trick_every(trick).map_or(0, |every| fastrand::u32(every / 3..=every))).collect();
-        Mob { bounty, burst: false, ready_at, tricks_from: 0, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default(), no_way_since: now }
+        Mob { bounty, burst: false, ready_at, tricks_from: 0, flank: fastrand::f32() * TAU, enraged: false, raised_by, retreat: (0, 0), pursuit: Pursuit::default(), no_way_since: now, heading: Vec2::ZERO }
     }
 
     /// Whether its trick `i` may go off at `now`: its own time has come (`ready_at`), and unless
-    /// it `comes_over` it (`comes_over`), the pause after its last trick is over.
+    /// it's one that comes over the monster (`comes_over`), the pause after its last trick is over.
     fn may_trick(&self, i: usize, comes_over: bool, now: u32) -> bool {
         now >= self.ready_at.get(i).copied().unwrap_or(0) && (comes_over || now >= self.tricks_from)
     }
@@ -257,7 +270,7 @@ pub(super) fn think(
     mut fields: ResMut<Fields>,
     mut deeds: ResMut<Deeds>,
     mut mobs: Query<
-        (Entity, &PlayerId, &ClassId, (&Pos, &Motion), (&InRoom, &Team), &mut PlayerInput, &Cooldowns, (&Health, &MaxHealth), &mut Mob, Option<&Might>, &mut Hasted),
+        (Entity, &PlayerId, &ClassId, (&Pos, &Motion), (&InRoom, &Team), &mut PlayerInput, (&Cooldowns, Option<&Chilled>), (&Health, &MaxHealth), &mut Mob, Option<&Might>, &mut Hasted),
         InPlay,
     >,
     prey: Prey,
@@ -292,7 +305,7 @@ pub(super) fn think(
             *raised_count.entry(raiser).or_default() += 1;
         }
     }
-    for (entity, id, class, (pos, motion), (room, team), mut input, cooldowns, (health, max), mut mob, might, mut hasted) in &mut mobs {
+    for (entity, id, class, (pos, motion), (room, team), mut input, (cooldowns, chilled), (health, max), mut mob, might, mut hasted) in &mut mobs {
         let def = class.def();
         let Some(mob_def) = def.mob.as_ref() else { continue };
         let map = lobby.map(room);
@@ -326,12 +339,17 @@ pub(super) fn think(
         // foot, and a climb from there (`Pursuit`). Walking is a direction, which the sim slides.
         let field = fields.0.get(&room.key).map(|(.., field)| field);
         let act = mob.pursuit.act(map, field, (pos.0, motion.height), (target, target_feet), now);
+        if let Act::Walk(dir) = act {
+            mob.heading = mob.heading.lerp(dir, HEADING_EASE);
+        }
         // Stuck (`STUCK_TICKS`): to the lair nearest its prey, to come at it afresh from there.
         // Standing in reach of prey it can see, and strike as high or low as it is, is fighting,
         // not being stuck, and so is having a way to it (`no_way`): the clock starts again. Under
-        // prey up on a roof, with no way up, it isn't.
+        // prey up on a roof, with no way up, it isn't. Nor is waiting for prey in the air over
+        // ground nothing stands on (leaping a chasm) to land, which it doesn't climb out after.
         let fights = dist <= reach && sees && level;
-        if fights || !no_way(act, |dir| map.step_clear(pos.0, dir, def.move_speed * TICK_DT)) {
+        let leaps = map.unstandable(Map::tile_of(target));
+        if fights || leaps || !no_way(act, mob.pursuit.fell(), mob.heading, |dir| map.step_clear(pos.0, dir, def.move_speed * TICK_DT)) {
             mob.no_way_since = now;
         } else if now.saturating_sub(mob.no_way_since) >= STUCK_TICKS
             && let Some(lair) = (if map.lairs.is_empty() { &map.spawn_points } else { &map.lairs })
@@ -421,8 +439,11 @@ pub(super) fn think(
                 Trick::Lunge { slot, within } => {
                     let slot = AbilitySlot(*slot);
                     let ready = def.ability(slot).is_some_and(|a| now >= cooldowns.usable_at(slot, a));
+                    // Not rooted or knocked up, which drops the dash unused (`abilities::step`):
+                    // ordered anyway, it would hold its other tricks up for nothing.
+                    let held = chilled.is_some_and(|c| c.rooted_at(now) || c.lifted_at(now));
                     // Not off the face of what it's climbing.
-                    if ready && sees && climb.is_none() && dist > 2.0 && dist < *within {
+                    if ready && !held && sees && climb.is_none() && dist > 2.0 && dist < *within {
                         // Through its prey, not just up to it.
                         input.order_cast(slot, to + to.normalize_or_zero() * 1.5);
                         used = true;
@@ -761,19 +782,22 @@ mod tests {
     }
 
     /// A monster has no way when its pursuit has nothing for it, or walks it into something the
-    /// map lets it take no step into. A step the map allows is a way whoever stands in it, and
-    /// so is a climb.
+    /// map lets it take no step into, or back and forth on the spot, or has fallen off a climb it
+    /// gave up. A step the map allows is a way whoever stands in it, and so is a climb.
     #[test]
     fn only_one_with_no_way_is_stuck() {
         let map = MapId::Wilds.map();
         let step = 0.07;
         let steps = |pos: Vec2| move |dir: Vec2| map.step_clear(pos, dir, step);
         let open = map.shop.unwrap() + Vec2::new(0.0, -4.0);
-        assert!(no_way(Act::Idle, steps(open)), "with nothing to do it has a way");
+        assert!(no_way(Act::Idle, false, Vec2::X, steps(open)), "with nothing to do it has no way");
         for dir in [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y, Vec2::ONE.normalize()] {
-            assert!(!no_way(Act::Walk(dir), steps(open)), "a step over open ground is no way: {dir}");
+            assert!(!no_way(Act::Walk(dir), false, dir, steps(open)), "a step over open ground is a way: {dir}");
+            assert!(no_way(Act::Walk(dir), false, dir * 0.1, steps(open)), "pacing back and forth, a step is no way: {dir}");
+            assert!(no_way(Act::Walk(dir), true, dir, steps(open)), "fallen off a climb, a step is no way: {dir}");
         }
-        assert!(!no_way(Act::Climb(open, 1.0), steps(open)), "a climb is no way");
+        assert!(!no_way(Act::Climb(open, 1.0), false, Vec2::ZERO, steps(open)), "a climb is a way");
+        assert!(no_way(Act::Climb(open, 1.0), true, Vec2::ZERO, steps(open)), "fallen off a climb, climbing again is no way");
         // Hard up against the forest at the map's edge, as far as it could walk: on into it
         // there's no step to take, back out or along it there is.
         let edge = map.tiles().map(|(t, _)| t).find(|t| map.walkable(*t) && map.get(*t + IVec2::X) == arena_shared::map::Tile::Forest).expect("ground by the forest");
@@ -781,7 +805,57 @@ mod tests {
         while map.step_clear(at, Vec2::X, step) {
             at += Vec2::X * map.step_taken(at, Vec2::X, step);
         }
-        assert!(no_way(Act::Walk(Vec2::X), steps(at)), "into the forest is a way");
-        assert!(!no_way(Act::Walk(Vec2::NEG_X), steps(at)), "back out from the forest is no way");
+        assert!(no_way(Act::Walk(Vec2::X), false, Vec2::X, steps(at)), "into the forest is no way");
+        assert!(!no_way(Act::Walk(Vec2::NEG_X), false, Vec2::NEG_X, steps(at)), "back out from the forest is a way");
+
+        // A few seconds of walking after its prey from `at`, its heading kept as `think` keeps
+        // it: walked as the sim walks it, or held where it is by a crowd. How many of the last
+        // second's ticks it had no way.
+        let walking = |at: Vec2, prey: Vec2, held: bool| {
+            let field = map.flow_field([Map::center(Map::tile_of(prey))]);
+            let (mut pursuit, mut pos, mut heading) = (Pursuit::default(), at, Vec2::ZERO);
+            let second = TICK_HZ as u32;
+            (0..3 * second)
+                .filter(|&now| {
+                    let act = pursuit.act(map, Some(&field), (pos, map.height_at(pos)), (prey, map.height_at(prey)), now);
+                    if let Act::Walk(dir) = act {
+                        heading = heading.lerp(dir, HEADING_EASE);
+                    }
+                    let none = no_way(act, false, heading, steps(pos));
+                    if let Act::Walk(dir) = act
+                        && !held
+                    {
+                        let walk = dir * step;
+                        pos = [walk, walk.with_y(0.0), walk.with_x(0.0)].into_iter().map(|s| pos + s).find(|&n| map.line_walkable_at(pos, n, map.height_at(pos))).unwrap_or(pos);
+                    }
+                    none && now >= 2 * second
+                })
+                .count()
+        };
+        // Held back by a crowd on open ground, it still has a way every tick.
+        assert_eq!(walking(open, open + Vec2::new(5.0, 0.0), true), 0, "held back by a crowd, it has a way");
+        // Where the walk audit stalls, behind a boulder (`Map::pursue_dir`), its pursuit walks it
+        // back and forth on the spot, a clear step each way: no way, every tick.
+        let (at, prey) = (Vec2::new(23.533035, -26.587568), Vec2::new(30.624933, -24.204006));
+        assert_eq!(walking(at, prey, false), TICK_HZ as usize, "pacing behind the boulder, it has no way");
+
+        // Up on something after prey up on something else, it climbs after it. Given up hanging
+        // off a face, it falls, and nothing is a way till it has a route on foot again.
+        let hold = MapId::Hold.map();
+        let perches: Vec<(Vec2, f32)> =
+            hold.tiles().map(|(t, _)| (Map::center(t), hold.surface_at(Map::center(t), f32::INFINITY))).filter(|&(p, top)| top.is_finite() && !hold.on_foot(p, top)).collect();
+        let (perch, top) = perches[0];
+        let up_there = *perches.iter().find(|(p, _)| p.distance(perch) > 3.0).expect("another perch");
+        let mut pursuit = Pursuit::default();
+        let act = pursuit.act(hold, None, (perch, top), up_there, 0);
+        assert!(matches!(act, Act::Climb(..)) && !pursuit.fell(), "up on a perch, it climbs after its prey: {act:?}");
+        let act = pursuit.act(hold, None, (perch, top + 1.0), up_there, arena_shared::map::CLIMB_GIVE_UP_TICKS);
+        assert!(act == Act::Idle && pursuit.fell(), "given up hanging, it falls: {act:?}");
+        let ground: Vec<Vec2> = hold.tiles().filter(|&(t, _)| hold.routable(t) && hold.on_foot(hold.stand(t), hold.height_at(hold.stand(t)))).map(|(t, _)| hold.stand(t)).collect();
+        let to = ground[0];
+        let field = hold.flow_field([to]);
+        let from = *ground.iter().find(|p| p.distance(to) > 3.0 && hold.routed(&field, **p)).expect("ground with a route to it");
+        let act = pursuit.act(hold, Some(&field), (from, hold.height_at(from)), (to, hold.height_at(to)), arena_shared::map::CLIMB_GIVE_UP_TICKS + 1);
+        assert!(matches!(act, Act::Walk(_)) && !pursuit.fell(), "with a route on foot it has a way again: {act:?}");
     }
 }

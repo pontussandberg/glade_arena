@@ -9,7 +9,7 @@
 
 use arena_shared::map::MapId;
 use arena_shared::protocol::RoomRequest;
-use arena_shared::rooms::{HighScore, MAX_PARTY, Mode, PASSWORD_MAX, ROOM_NAME_MAX, RoomKey, RoomSummary, clean_password, first_name, party_label};
+use arena_shared::rooms::{HighScore, MAX_PARTY, Mode, PASSWORD_MAX, ROOM_NAME_MAX, RoomKey, RoomSummary, clean_password, first_name, party_label, room_name_char};
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
@@ -267,7 +267,7 @@ fn type_name(
             Key::Enter => {}
             _ => {
                 if let Some(text) = &key.text {
-                    for c in text.chars().filter(|c| !c.is_control()) {
+                    for c in text.chars().filter(|c| room_name_char(*c)) {
                         if home.name.chars().count() < ROOM_NAME_MAX {
                             home.name.push(c);
                         }

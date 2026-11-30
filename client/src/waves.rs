@@ -34,7 +34,7 @@ impl Plugin for WavesPlugin {
         app.add_systems(
             Update,
             (
-                (show_banner, show_boss, show_over, ready_up, leave_when_over).chain(),
+                (show_banner, show_boss, show_over, ready_up.run_if(in_state(crate::rooms::Screen::InGame)), leave_when_over).chain(),
                 (show_satchel, open_shop.before(ready_up), show_shop, trade).chain(),
                 circle_wisps,
                 (name_in_world, place_names).chain(),
@@ -322,7 +322,8 @@ fn show_over(mut commands: Commands, room: Res<CurrentRoom>, banner: Single<(Ent
 }
 
 /// F, or the banner's button, says we're ready for the next wave (or not, again). By the
-/// merchant, F is theirs first (`open_shop`, ordered before this, spends it).
+/// merchant, F is theirs first (`open_shop`, ordered before this, spends it). Only in the arena:
+/// the server takes ready from no one still picking who to play or out in the lobby.
 fn ready_up(
     keys: Res<ButtonInput<KeyCode>>,
     room: Res<CurrentRoom>,
