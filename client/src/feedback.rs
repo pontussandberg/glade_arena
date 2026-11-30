@@ -38,7 +38,7 @@ impl Plugin for FeedbackPlugin {
                 react_to_hits,
                 hide_the_dead,
                 spawn_damage_numbers,
-                float_damage_numbers.in_set(CameraPlaced).run_if(in_state(Screen::InGame)),
+                float_damage_numbers.in_set(CameraPlaced).after(draw_bars).run_if(in_state(Screen::InGame)),
             ),
         );
     }
@@ -195,6 +195,12 @@ const SIGHT_FRAMES: u32 = 4;
 struct BarLift(Option<f32>);
 const BAR_STEADY_SECONDS: f32 = 0.6;
 
+/// On a fighter with bars: where in the world its health bar's middle hangs, as `draw_bars`
+/// last worked it out (`None` before it has): what's thrown up off the bar starts from there
+/// (`float_damage_numbers`). Our own has none: our bars are on the screen.
+#[derive(Component, Default)]
+struct BarAt(Option<Vec3>);
+
 /// When this fighter last took a crit we showed a number for.
 #[derive(Component)]
 struct CritAt(f32);
@@ -241,7 +247,7 @@ fn spawn_world_ui(mut commands: Commands) {
 /// Each fighter gets its bars once it has a body. The shopkeeper has none: no one can hurt them.
 fn add_bars(mut commands: Commands, new: Query<Entity, (With<PlayerId>, Added<Mesh3d>, Without<Shopkeeper>)>) {
     for fighter in &new {
-        commands.entity(fighter).insert((HealthTrail(Trail::FULL), StaminaTrail(Trail::FULL), BarSight::default(), BarLift::default()));
+        commands.entity(fighter).insert((HealthTrail(Trail::FULL), StaminaTrail(Trail::FULL), BarSight::default(), BarLift::default(), BarAt::default()));
     }
 }
 
@@ -261,19 +267,6 @@ const BAR_OVER_HEAD: f32 = 0.3;
 /// way over the top of its head, as tall as its figure stands (`rig::figure_top`).
 fn bar_over(at: Vec3, class: ClassId, size: f32) -> Vec3 {
     at + Vec3::Y * (crate::rig::figure_top(class.def().figure()) * size + BAR_OVER_HEAD)
-}
-
-/// How high over where a fighter is put down a damage number starts (meters, at its size).
-const BAR_HEIGHT: f32 = 2.3;
-
-/// Where what's thrown up off a fighter's bar starts from (a damage number), in the world.
-fn bar_point(body: &Transform, size: f32) -> Vec3 {
-    body.translation + Vec3::Y * BAR_HEIGHT * size.max(0.8)
-}
-
-/// Where a fighter's health bar is centered on screen (`None` off camera).
-fn over_bar(camera: &Camera, camera_transform: &GlobalTransform, body: &Transform, size: f32) -> Option<Vec2> {
-    camera.world_to_viewport(camera_transform, bar_point(body, size)).ok()
 }
 
 /// How far behind the latest state from the server our own fighter's timeline runs, in ticks:
@@ -391,7 +384,7 @@ fn draw_bars(
         &AttackState,
         Has<Me>,
         (Option<&MaxHealth>, Has<Elite>, Option<&Relation>),
-        (&mut HealthTrail, &mut StaminaTrail, &mut BarSight, &mut BarLift, Option<&Motion>, Option<&Chilled>),
+        (&mut HealthTrail, &mut StaminaTrail, &mut BarSight, &mut BarLift, &mut BarAt, Option<&Motion>, Option<&Chilled>),
         (Option<&arena_shared::protocol::Stamina>, Option<&crate::render::PredictedWalk>),
     )>,
     mut rects: ResMut<Rects>,
@@ -403,7 +396,7 @@ fn draw_bars(
     let now = time.elapsed_secs();
     let eye = camera_transform.translation();
     shown.clear();
-    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut stamina_trail, mut sight, mut lift, motion, chilled), (stamina, predicted)) in &mut fighters {
+    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut stamina_trail, mut sight, mut lift, mut bar_at, motion, chilled), (stamina, predicted)) in &mut fighters {
         let trail = &mut trail.0;
         let max_hp = max.map_or(class.def().max_hp, |m| m.0);
         let health_fraction = health.map_or(1.0, |h| h.0 as f32 / max_hp as f32);
@@ -460,6 +453,7 @@ fn draw_bars(
             None => body.translation,
         };
         let over = bar_over(steady, *class, height);
+        bar_at.0 = Some(over);
         let hidden = map.as_ref().is_some_and(|map| {
             if sight.0.is_none() || frame.0.wrapping_add(fighter.index_u32()) % SIGHT_FRAMES == 0 {
                 sight.0 = Some(map.map().sight_meets((to_gameplay(eye), eye.y), (to_gameplay(over), over.y)));
@@ -748,31 +742,38 @@ fn spawn_damage_numbers(
     }
 }
 
-/// Damage numbers follow their fighter's health bar, thrown up off it a little to one side,
-/// slowing and falling back as they fade out; a crit pops in big and settles. Where it is, the
+/// Damage numbers follow their fighter's health bar (where `draw_bars` hangs it, `BarAt`: over
+/// the top of its figure at its size, steady through a walk), thrown up off it a little to one
+/// side, slowing and falling back as they fade out; a crit pops in big and settles. Ours go up
+/// off our own bar, on the screen (`hud_bar_middle`), clear of the stamina bar along its top. Where it is, the
 /// throw, the size and the pop are its `UiTransform`, which doesn't make Bevy lay out the UI
 /// again, and only what changed is written.
 fn float_damage_numbers(
     mut commands: Commands,
     time: Res<Time>,
     camera: Single<(&Camera, &GlobalTransform), With<crate::camera::CameraRig>>,
-    players: Query<&Transform, With<PlayerId>>,
+    players: Query<(&BarAt, Has<Me>), With<PlayerId>>,
     mut numbers: Query<(Entity, &DamageNumber, &ComputedNode, &mut UiTransform, &mut TextColor, &mut Visibility)>,
 ) {
     let (camera, camera_transform) = *camera;
     for (number, info, computed, mut transform, mut color, mut visibility) in &mut numbers {
         let age = time.elapsed_secs() - info.born;
         let t = age / info.lasts;
-        let (Ok(body), true) = (players.get(info.player), t < 1.0) else {
+        let (Ok((bar, is_me)), true) = (players.get(info.player), t < 1.0) else {
             commands.entity(number).despawn();
             continue;
         };
-        let screen = over_bar(camera, camera_transform, body, 1.0);
+        // The bar's middle on the screen, and how far over it the bar is clear.
+        let (screen, clear) = if is_me {
+            (camera.logical_viewport_size().map(hud_bar_middle), HUD_BAR_SIZE.y / 2.0 + stamina_bar_height(HUD_BAR_SIZE))
+        } else {
+            (bar.0.and_then(|over| camera.world_to_viewport(camera_transform, over).ok()), BAR_SIZE.y)
+        };
         visibility.set_if_neq(shown(screen.is_some()));
         let Some(screen) = screen else { continue };
         let size = computed.size() * computed.inverse_scale_factor();
         // Its bottom on the bar, as big as it's drawn (scaled about its middle), and thrown off it.
-        let at = Vec2::new(screen.x + info.dx - size.x / 2.0, screen.y - BAR_SIZE.y - size.y * (1.0 + info.scale) / 2.0);
+        let at = Vec2::new(screen.x + info.dx - size.x / 2.0, screen.y - clear - size.y * (1.0 + info.scale) / 2.0);
         let flown = number_flown(info.throw, age);
         let pop = if info.crit { 1.0 + CRIT_POP * (1.0 - t / CRIT_POP_PART).max(0.0).powi(2) } else { 1.0 };
         let next = UiTransform { translation: Val2::px(at.x + flown.x, at.y - flown.y), scale: Vec2::splat(info.scale * pop), ..default() };
