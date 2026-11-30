@@ -514,7 +514,11 @@ fn attacker_items(r: &mut Reacting, now: u32, hit: &Landed, (holder, satchel): (
             }
             Item::BerserkerTotem if hit.killed => {
                 let (each, most, fade) = items::berserker_totem(level);
-                if let Ok((.., mut frenzy)) = r.holders.get_mut(holder) {
+                // A kill frenzy still running is left be: replacing it with the totem's fading one
+                // would lose what the kills built (`Frenzy::after_kill` builds on steady ones only).
+                if let Ok((.., mut frenzy)) = r.holders.get_mut(holder)
+                    && !frenzy.building(now as TickTime)
+                {
                     let strength = (frenzy.at(now as TickTime) + each).min(most);
                     *frenzy = Frenzy { from: now, until: now + fade, strength, steady: false };
                 }
