@@ -91,8 +91,8 @@ pub const AIR_CONTROL_SPEED: f32 = 0.6;
 pub const DRAW_SPEED: f32 = 0.5;
 // Stamina (`protocol::Stamina`): the one bar a fighter's movement spends, sprinting and rolling.
 /// How many times as fast as it walks a fighter sprints, and how long a full bar lasts it.
-pub const SPRINT_SPEED: f32 = 1.33;
-pub const SPRINT_TICKS: u32 = 4 * TICK_HZ as u32;
+pub const SPRINT_SPEED: f32 = 1.5;
+pub const SPRINT_TICKS: u32 = 5 * TICK_HZ as u32 / 2;
 /// How long after a fighter last spent any its bar waits before it starts to refill (from the
 /// latest spending, however little: spending it in dribbles keeps it from ever filling), and
 /// how long an empty one then takes to fill.

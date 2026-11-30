@@ -792,7 +792,8 @@ impl Stamina {
     /// that's over (`rolling`).
     pub fn step(&mut self, asked: bool, rolling: bool, tick: u32) -> bool {
         use crate::config::{SPRINT_TICKS, STAMINA_REFILL_TICKS, STAMINA_REST_TICKS};
-        let sprints = asked && !rolling && self.left > 0.0;
+        // Any left: not the dust a bar run empty a tick at a time may be left with.
+        let sprints = asked && !rolling && self.left >= 0.5 / SPRINT_TICKS as f32;
         if sprints {
             self.left = (self.left - 1.0 / SPRINT_TICKS as f32).max(0.0);
             self.spent_at = tick;

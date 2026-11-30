@@ -34,10 +34,8 @@ impl Plugin for ActionBarPlugin {
 const ICON: f32 = 64.0;
 const ICON_GAP: f32 = 10.0;
 const BOTTOM: f32 = 18.0;
-/// How far above the bottom of the screen the icons' bottoms (`icon_frame`) and the biggest
-/// one's top are: what sits just over the bar (`feedback`'s own bars in first person) goes by it.
+/// How far above the bottom of the screen the icons' bottoms are (`icon_frame`).
 const ICONS_BOTTOM: f32 = BOTTOM + 14.0;
-pub(crate) const TOP: f32 = ICONS_BOTTOM + ICON;
 /// The passive's icon size, and its gap from the first ability's.
 const PASSIVE: f32 = 46.0;
 const PASSIVE_GAP: f32 = 10.0;

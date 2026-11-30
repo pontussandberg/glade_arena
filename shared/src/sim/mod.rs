@@ -818,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn a_roll_starts_only_from_the_ground_and_free_and_one_held_is_cut_short() {
+    fn a_roll_starts_on_the_ground_or_in_the_air_only_free_and_one_held_is_cut_short() {
         let (class, from) = (fighter(), spawns()[0]);
         let way = open_way(from, 8.0);
         let rooted = Chilled { rooted: crate::protocol::Span { from: 8, until: 40 }, ..default() };
@@ -836,7 +836,7 @@ mod tests {
         assert!(!rolls(&rooted, default(), default()), "rolled while rooted");
         assert!(!rolls(&lifted, default(), default()), "rolled while knocked up");
         assert!(!rolls(&default(), Dashing(Some(dash)), default()), "rolled mid-dash");
-        assert!(!rolls(&default(), default(), Motion { height: 1.0, ..default() }), "rolled in the air");
+        assert!(rolls(&default(), default(), Motion { height: 1.0, ..default() }), "no roll in the air");
         // Rolling, then rooted: the roll is over there and then, and it stays where it is.
         let (mut pos, mut motion, mut stamina, mut rolling) = (from, Motion::default(), Stamina::default(), Rolling::default());
         for tick in 5..12 {

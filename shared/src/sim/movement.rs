@@ -77,8 +77,8 @@ pub fn move_player(
 /// fills (`Stamina::step`). Not in the air, standing, dashing or held, where it would spend for
 /// nothing.
 ///
-/// A roll (`input.roll`, a press) starts from the ground if nothing holds it, it isn't dashing
-/// and its stamina pays for it (`Stamina::roll`); else the press is dropped. One pressed in the
+/// A roll (`input.roll`, a press) starts, on the ground or in the air, if nothing holds it, it
+/// isn't dashing and its stamina pays for it (`Stamina::roll`); else the press is dropped. One pressed in the
 /// middle of another takes its place (the other way to turn back, the same way to go on): only
 /// the stamina says how many. While it lasts the fighter is thrown that way
 /// at its pace (`ROLL_SPEED` times its walk, slowed and hasted and bogged down as its walk is),
@@ -119,13 +119,12 @@ pub fn move_player_boosted(
     // Still going up, it's in the air, whatever it brushed the top of on the way.
     let grounded = feet <= map.floor_at(pos, feet) + 1e-3 && motion.rise <= 0.0;
     // A roll: held or dashing off, one under way is over; else its key starts one, from the
-    // ground, if the stamina pays for it (in place of one under way, if one is).
+    // ground or in the air, if the stamina pays for it (in place of one under way, if one is).
     if held || dashing.0.is_some() {
         if rolling.at(tick).is_some() {
             rolling.0 = None;
         }
     } else if let Some(dir) = input.roll.try_normalize()
-        && grounded
         && stamina.roll(tick)
     {
         rolling.0 = Some(Roll { started_at: tick, dir });
@@ -170,8 +169,9 @@ pub fn move_player_boosted(
         // Thrown the way it rolls at its pace, its keys having no say, stepped as a walk is.
         let ground = if grounded { map.speed_factor_at(pos) } else { 1.0 };
         (next, motion.along) = slide(map, pos, roll.dir * class.def().move_speed * ROLL_SPEED * speed * ground, clear);
-        // Coming out of it, it's as one just come down: its burst is its to hop with.
-        if rolling.at(tick + 1).is_none() {
+        // Coming out of it on the ground, it's as one just come down: its burst is its to hop
+        // with. (In the air it has that when it lands.)
+        if grounded && rolling.at(tick + 1).is_none() {
             motion.landed_at = Some(tick);
         }
     } else if attack.winding_up().is_some() {
