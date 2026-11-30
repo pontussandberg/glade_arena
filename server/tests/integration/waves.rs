@@ -413,7 +413,6 @@ fn frostbolts_shatter_over_those_round_their_mark() {
 /// runs out.
 #[test]
 fn a_recorded_take_plays_back_as_a_looping_bot() {
-    let _ = std::fs::remove_file("recordings/practice-bot.ron");
     let mut p = Party::new(5855, "javelinist", false);
     p.ask(RoomRequest::Practice(MapId::Crossing));
     p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && sees(&mut p.client, 1).is_some());
@@ -431,14 +430,21 @@ fn a_recorded_take_plays_back_as_a_looping_bot() {
     p.until(Duration::from_secs(5), "walked while recording", |p| player::<Pos>(&mut p.server, 1).is_some_and(|pos| pos.0.x > start.x + 1.5));
     p.ask(RoomRequest::Record(false));
     set_input(&mut p.client, PlayerInput::default());
-    p.until(Duration::from_secs(3), "the take saved", |_| std::path::Path::new("recordings/practice-bot.ron").exists());
+    p.until(Duration::from_secs(3), "handed the take", |p| p.client.world().resource::<arena_client::rooms::KeptTake>().0.is_some());
+    let take = p.client.world().resource::<arena_client::rooms::KeptTake>().0.clone().unwrap();
+    assert_eq!((take.map, take.class.as_str(), take.start), (MapId::Crossing, "javelinist", start));
+    assert_eq!(Take::from_text(&take.to_text().unwrap()), Some(take.clone()), "the take doesn't read back as it was kept");
+    // One that isn't a take a client could have recorded is turned down.
+    let mut broken = take.clone();
+    broken.ticks[0].walk = Vec2::NAN;
+    assert!(broken.playable_on(MapId::Crossing).is_err() && take.playable_on(MapId::Gorge).is_err() && take.playable_on(MapId::Crossing).is_ok());
     // Out of the way, so the bot walks its stretch alone.
     let away = open_near(MapId::Crossing, start + Vec2::new(0.0, 6.0));
     for _ in 0..5 {
         place(&mut p.server, 1, away);
         p.update();
     }
-    p.ask(RoomRequest::PlaceBot);
+    p.ask(RoomRequest::PlaceBot(take));
     let bot = |p: &mut Party| {
         let world = p.server.world_mut();
         world

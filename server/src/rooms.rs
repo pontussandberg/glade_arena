@@ -1159,7 +1159,7 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
                 }
             }
         }
-        RoomRequest::PlaceBot => {
+        RoomRequest::PlaceBot(take) => {
             let key = room_key.ok_or("You're not in a room")?;
             let room = lobby.rooms.get(&key).expect("in it");
             if !room.practice {
@@ -1168,12 +1168,9 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             if room.dummies.len() >= MAX_DUMMIES {
                 return Err("That's enough dummies");
             }
-            let take = crate::replays::load_take()?;
-            if take.map != room.map {
-                return Err("The take was recorded on another map");
-            }
+            let class = take.playable_on(room.map)?;
             let in_room = room.in_room(key);
-            let bot = crate::replays::spawn_replay(&mut ctx.commands, lobby.next_local(), in_room, take);
+            let bot = crate::replays::spawn_replay(&mut ctx.commands, lobby.next_local(), in_room, class, take);
             lobby.rooms.get_mut(&key).expect("in it").dummies.push(bot);
             info!(room = key.0, "replay bot placed");
         }

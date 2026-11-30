@@ -26,7 +26,7 @@ use lightyear::prelude::*;
 use crate::{FakeLatency, Me};
 use crate::arena::palette;
 use crate::render::{FoldUpright, HUD_FOLD_SIGN, HudButton, button, button_fill, clicked, corner_panel, fold_header, fold_sign, shown, turn_fold_sign, ui_text};
-use crate::rooms::{CurrentRoom, Screen, request};
+use crate::rooms::{CurrentRoom, KeptTake, Notice, Screen, request};
 use dummies::Placing;
 use hitboxes::{ShowHitboxes, ShowHitboxes3d};
 
@@ -121,12 +121,12 @@ struct FakePingState;
 const FAKE_PINGS: [u64; 3] = [0, 50, 100];
 
 /// Since when we're recording a take of our own play, as last asked (`RoomRequest::Record`: the
-/// recording itself is the server's). A take saves itself at its longest, so the REC light turns
-/// itself off in step then.
+/// recording itself is the server's). A take stops by itself at its longest, so the REC light
+/// turns itself off in step then.
 #[derive(Resource, Default, PartialEq)]
 struct Taking(Option<f32>);
 
-/// Starts recording a take, and stops it (the server saves it for "Replay bot").
+/// Starts recording a take, and stops it (we're handed it then, and keep it for "Replay bot").
 #[derive(Component)]
 struct RecordButton;
 
@@ -316,12 +316,14 @@ fn step_fake_ping(
     color.set_if_neq(TextColor(tint));
 }
 
-/// "Record a take" starts recording our play and stops it (the server saves the take as it
-/// stops); "Replay bot" spawns a bot playing the saved take back, looping. REC shows what we
-/// last asked for.
+/// "Record a take" starts recording our play and stops it (the server hands us the take as it
+/// stops, and we keep it: `KeptTake`); "Replay bot" spawns a bot playing the take we've kept
+/// back, looping. REC shows what we last asked for.
 fn use_recorder(
     time: Res<Time>,
     mut taking: ResMut<Taking>,
+    kept: Res<KeptTake>,
+    mut notice: ResMut<Notice>,
     mut sender: Single<&mut MessageSender<RoomRequest>, With<Client>>,
     record: Single<(Ref<Interaction>, &mut BorderColor), With<RecordButton>>,
     bot: Single<Ref<Interaction>, With<BotButton>>,
@@ -351,7 +353,10 @@ fn use_recorder(
     }
     color.set_if_neq(TextColor(tint));
     if clicked(*bot) {
-        request(&mut sender, RoomRequest::PlaceBot);
+        match &kept.0 {
+            Some(take) => request(&mut sender, RoomRequest::PlaceBot(take.clone())),
+            None => notice.0 = Some("No take kept: record one first".to_string()),
+        }
     }
 }
 

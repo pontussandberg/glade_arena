@@ -794,6 +794,18 @@ pub struct PlayerInput {
 }
 
 impl PlayerInput {
+    /// Whether it's an input a client's commands could have made: every number in it a number,
+    /// its aim no steeper nor further aside than a camera looks (`PlayerCommand::Aim`). For
+    /// input that didn't come by commands (a take's).
+    pub fn sound(&self) -> bool {
+        self.move_to.is_none_or(Vec2::is_finite)
+            && self.walk.is_finite()
+            && self.aim.is_finite()
+            && self.climb.abs() <= crate::config::MOST_CLIMB
+            && (0.0..=crate::config::ACTION_SHOULDER).contains(&self.aside)
+            && self.casts.iter().flatten().all(|cast| cast.aim.is_finite())
+    }
+
     /// Orders the ability in `slot` used toward `aim`, after any ordered before it. Pressed again
     /// before it's used, it keeps its place in line and takes the new aim.
     pub fn order_cast(&mut self, slot: AbilitySlot, aim: Vec2) {
@@ -942,12 +954,12 @@ pub enum RoomRequest {
     AttackSpeed(f32),
     /// Practice only, while dead: back on our feet now instead of when `Respawning` says.
     RespawnNow,
-    /// Practice only: start recording our fighter's inputs as a take (true), or stop and save it
-    /// for `PlaceBot` (false). A take that runs long enough stops and saves by itself.
+    /// Practice only: start recording our fighter's inputs as a take (true), or stop (false),
+    /// and we're handed it (`LobbyEvent::Take`). A take that runs long enough stops by itself.
     Record(bool),
-    /// Practice only: a bot playing the saved take back, looping from where it began: our class,
-    /// moves, throws and casts, to spar against.
-    PlaceBot,
+    /// Practice only: a bot playing this take back, looping from where it began: its class,
+    /// moves, throws and casts, to spar against. One we were handed, and kept.
+    PlaceBot(Take),
     /// Waves only, near the shopkeeper: buy this item, or raise it a level.
     Buy(crate::items::Item),
     /// Waves only, near the shopkeeper: sell the item in this slot.
@@ -979,6 +991,54 @@ pub enum LobbyEvent {
     /// best; on the board if within `LEADERBOARD_ROWS`). We may name our entry
     /// (`RoomRequest::NameScore`); it goes by `name` until we do.
     NameYourScore { wave: u32, place: usize, of: usize, size: usize, name: String },
+    /// The take we had recorded (`RoomRequest::Record`), ours to keep and hand back
+    /// (`RoomRequest::PlaceBot`).
+    Take(Take),
+}
+
+/// A take: a fighter's whole input over a stretch of practice, tick by tick, with the hero it
+/// was played as, the map, and where it began. The server records it and hands it to whoever
+/// played it; they keep it (their browser does, across reloads) and hand it back for a bot to
+/// play. The server keeps none.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Take {
+    pub map: crate::map::MapId,
+    /// The hero's key in its class file, not its place among them: a take that's been kept a
+    /// while still plays as the hero it was, or not at all if that one is gone.
+    pub class: String,
+    pub start: Vec2,
+    pub ticks: Vec<PlayerInput>,
+}
+
+impl Take {
+    /// As text, to be kept somewhere: by name throughout, so it reads back after the game has
+    /// changed round it.
+    pub fn to_text(&self) -> Option<String> {
+        ron::to_string(self).ok()
+    }
+
+    pub fn from_text(text: &str) -> Option<Take> {
+        ron::from_str(text).ok()
+    }
+
+    /// The hero it plays as, if it's a take a bot can play on `map`: recorded there, from a spot
+    /// on open ground, as a hero there is, no longer than one may be, and every input in it one
+    /// a client could have sent (`PlayerInput::sound`). Else why not: it comes from a client.
+    pub fn playable_on(&self, map: crate::map::MapId) -> Result<ClassId, &'static str> {
+        if self.map != map {
+            return Err("The take was recorded on another map");
+        }
+        if self.ticks.is_empty() {
+            return Err("The take is empty: record a new one");
+        }
+        if self.ticks.len() > crate::config::LONGEST_TAKE_TICKS {
+            return Err("The take is too long");
+        }
+        if !self.start.is_finite() || !map.map().walkable_at(self.start) || !self.ticks.iter().all(PlayerInput::sound) {
+            return Err("The take couldn't be read: record a new one");
+        }
+        ClassId::by_key(&self.class).and_then(ClassId::pickable).ok_or("The take's hero is gone: record a new one")
+    }
 }
 
 /// Reliable, ordered channel for the few messages we send.

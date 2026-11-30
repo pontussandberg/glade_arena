@@ -224,6 +224,7 @@ impl Plugin for RoomsNetPlugin {
         app.init_state::<Screen>().add_computed_state::<Picking>();
         app.init_resource::<RoomList>().init_resource::<Leaderboards>().init_resource::<TextPrompt>().init_resource::<CurrentRoom>().init_resource::<CurrentMap>();
         app.init_resource::<Notice>().init_resource::<Leaving>().init_resource::<MapChangedAt>();
+        app.insert_resource(KeptTake::kept());
         app.insert_resource(QuickJoin(self.quick_join.clone()));
         app.insert_resource(StoredName(self.guest_name.clone()));
         app.add_systems(Update, (say_hello, read_lobby_events, send_class_choice, enter_game, note_map_change).chain().in_set(LobbyNews));
@@ -257,7 +258,7 @@ fn read_lobby_events(
     (mut list, mut boards, mut prompt): (ResMut<RoomList>, ResMut<Leaderboards>, ResMut<TextPrompt>),
     mut room: ResMut<CurrentRoom>,
     mut current_map: ResMut<CurrentMap>,
-    mut notice: ResMut<Notice>,
+    (mut notice, mut kept): (ResMut<Notice>, ResMut<KeptTake>),
     mut leaving: ResMut<Leaving>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
@@ -285,6 +286,7 @@ fn read_lobby_events(
                 boards.set_if_neq(Leaderboards(scores));
             }
             LobbyEvent::NameYourScore { .. } => prompt.asked(&event),
+            LobbyEvent::Take(take) => kept.keep(take),
             LobbyEvent::Room(view) => {
                 // Practice goes straight in: home until our fighter's there.
                 if room.0.is_none() {
@@ -349,6 +351,27 @@ fn enter_game(
             next.set(if in_lobby { Screen::Room } else { Screen::Home });
         }
         _ => {}
+    }
+}
+
+/// The take of our practice play we were last handed (`LobbyEvent::Take`), for a bot to play back
+/// (`RoomRequest::PlaceBot`). Ours alone: the browser keeps it (`localStorage`) across reloads.
+#[derive(Resource, Default)]
+pub struct KeptTake(pub Option<arena_shared::protocol::Take>);
+
+const TAKE_KEY: &str = "arena.take";
+
+impl KeptTake {
+    /// The one the browser has kept, if it still reads.
+    fn kept() -> KeptTake {
+        KeptTake(load_setting(TAKE_KEY).and_then(|text| arena_shared::protocol::Take::from_text(&text)))
+    }
+
+    fn keep(&mut self, take: arena_shared::protocol::Take) {
+        if let Some(text) = take.to_text() {
+            save_setting(TAKE_KEY, &text);
+        }
+        self.0 = Some(take);
     }
 }
 
