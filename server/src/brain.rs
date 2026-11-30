@@ -39,7 +39,7 @@ pub(crate) const VOLATILE_WAVE_BLAST: Boom = Boom { fuse: 20, radius: 2.0, damag
 pub(crate) const SPLITS_INTO: &str = "gnawer";
 pub(crate) const SPLITS_INTO_COUNT: u32 = 3;
 
-/// Server-only: a monster of the waves.
+/// Server-only: a monster of the waves, or a zombie of a match or of practice (worth no bounty).
 #[derive(Component)]
 pub(crate) struct Mob {
     /// Gold for everyone in the run when it dies.

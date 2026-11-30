@@ -301,6 +301,43 @@ fn a_player_cut_off_in_a_match_comes_back_to_their_place() {
     });
 }
 
+/// A zombie of a match between players comes for one of them, as the waves' monsters do, and
+/// claws at them.
+#[test]
+fn a_zombie_in_a_match_comes_for_us() {
+    let mut g = guests(5857, &["revenant", "javelinist"], |_| {});
+    g.ask(1, RoomRequest::Create { name: "Lobby".into(), mode: Mode::Ffa, map: MapId::default(), password: None });
+    g.until(Duration::from_secs(5), "B in its lobby, listed", |g| g.room(1).is_some() && g.rooms_listed(0).len() == 1);
+    let key = g.rooms_listed(0)[0].key;
+    g.ask(0, RoomRequest::Join(key, None));
+    g.until(Duration::from_secs(5), "A in the lobby", |g| g.room(1).is_some_and(|r| r.members.len() == 2));
+    g.ask(0, RoomRequest::Ready(true));
+    g.until(Duration::from_secs(5), "A ready", |g| g.room(1).is_some_and(|r| r.all_ready()));
+    g.ask(1, RoomRequest::Start);
+    g.until(Duration::from_secs(10), "both fighting", |g| player::<Health>(&mut g.server, A).is_some() && player::<Health>(&mut g.server, B).is_some());
+    let map = g.room(0).expect("in the room").map.map();
+    let zombie = |g: &mut Group| {
+        let world = g.server.world_mut();
+        world.query::<(&Team, &Pos)>().iter(world).find(|(t, _)| t.0 == ZOMBIES).map(|(_, pos)| pos.0)
+    };
+    // The first rises a while into the match, at a start away from everyone.
+    g.until(Duration::from_secs(20), "a zombie risen", |g| zombie(g).is_some());
+    g.run(Duration::from_millis(500));
+    let risen = zombie(&mut g).expect("the zombie gone");
+    // A in the open a few steps from it, so it needn't cross the map.
+    let near = (0..16)
+        .map(|n| risen + Vec2::from_angle(n as f32 * std::f32::consts::TAU / 16.0) * 6.0)
+        .find(|spot| map.walkable_at(*spot) && map.line_walkable(risen, *spot))
+        .expect("open ground by the zombie");
+    let health = |g: &mut Group| (server_player(&mut g.server, A).1, server_player(&mut g.server, B).1);
+    let full = health(&mut g);
+    g.until(Duration::from_secs(15), "the zombie clawing one of us", |g| {
+        place(&mut g.server, A, near);
+        let now = health(g);
+        now.0 < full.0 || now.1 < full.1
+    });
+}
+
 /// A started lobby (a quick-joined run is, from the off) can't be joined from the list: it shows
 /// in progress and a join is turned down. Quick-joining it by name works until its first wave
 /// comes; after that it makes a fresh one.

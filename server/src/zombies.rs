@@ -2,8 +2,9 @@
 //! farthest from everyone, shambles toward the nearest fighter and claws at it once it's in
 //! reach. They're fighters like any other (hit, slowed, frozen and killed like anyone) on their
 //! own side (`rooms::ZOMBIES`), only driven by the server instead of a client: the monsters'
-//! brain (`brain::think`) sets their intent (`PlayerInput`) as a player's commands would. A dead one is gone for good. Killing one
-//! scores nothing toward the match, but sends its killer into a frenzy (`Frenzy`).
+//! brain (`brain::think`) sets their intent (`PlayerInput`) as a player's commands would. A dead
+//! one is gone for good. Killing one scores nothing toward the match, but sends its killer into a
+//! frenzy (`Frenzy`).
 
 use std::collections::HashMap;
 
@@ -24,9 +25,12 @@ pub(crate) struct Sluggish(pub(crate) f32);
 /// How fast practice's slow zombies walk, of a zombie's speed.
 pub(crate) const PRACTICE_ZOMBIE_SPEED: f32 = 0.5;
 
-/// A zombie standing `at` in `room`, coming for whoever's nearest.
-pub(crate) fn spawn_zombie(commands: &mut Commands, id: PeerId, room: InRoom, at: Vec2) -> Entity {
-    commands.spawn((Name::from("Zombie"), Zombie, fighter(id, zombie_class(), room, Team(ZOMBIES), at), PlayerInput::default())).id()
+/// A zombie standing `at` in `room` at `now`, coming for whoever's nearest. It thinks as the
+/// waves' monsters do (`brain::think`), with a monster's mind worth no bounty: by its route,
+/// through water that's waded, up to one on a roof, and moved if it stands stuck.
+pub(crate) fn spawn_zombie(commands: &mut Commands, id: PeerId, room: InRoom, at: Vec2, now: u32) -> Entity {
+    let class = zombie_class();
+    commands.spawn((Name::from("Zombie"), Zombie, Mob::new(class, now, 0, None), fighter(id, class, room, Team(ZOMBIES), at), PlayerInput::default())).id()
 }
 
 /// How long into a match the first zombie rises, and how often another may after that.
@@ -73,20 +77,9 @@ pub(super) fn raise_zombies(
             continue;
         }
         let id = lobby.next_local();
-        let zombie = spawn_zombie(&mut commands, id, room, Vec2::ZERO);
+        let zombie = spawn_zombie(&mut commands, id, room, Vec2::ZERO, now);
         commands.entity(zombie).try_insert(NeedsSpawnPoint);
         debug!(room = room.key.0, roaming = roaming + 1, "a zombie rises");
-    }
-}
-
-/// A zombie of a match or of practice thinks as the waves' monsters do (`brain::think`): it's
-/// given a monster's mind as it comes in, worth no bounty. So it goes for the nearest fighter
-/// the same way: by its route, through water that's waded, up to one on a roof, and moved if it
-/// stands stuck.
-pub(super) fn enlist(mut commands: Commands, timeline: Res<LocalTimeline>, zombies: Query<(Entity, &ClassId), (With<Zombie>, Without<Mob>)>) {
-    let now = timeline.tick().0;
-    for (zombie, class) in &zombies {
-        commands.entity(zombie).try_insert(Mob::new(*class, now, 0, None));
     }
 }
 

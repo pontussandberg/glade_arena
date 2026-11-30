@@ -1160,8 +1160,9 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
                 return Err("That's as many as a room holds");
             }
             room.placing.1 += count;
+            let tick = ctx.now();
             for spot in open.chain(std::iter::repeat(at)).take(count) {
-                let zombie = crate::zombies::spawn_zombie(&mut ctx.commands, lobby.next_local(), in_room, spot);
+                let zombie = crate::zombies::spawn_zombie(&mut ctx.commands, lobby.next_local(), in_room, spot, tick);
                 // Sent to clients from the start: placed already, they skip `place_players`, where
                 // others start being sent.
                 ctx.commands.entity(zombie).insert((crate::zombies::Sluggish(crate::zombies::PRACTICE_ZOMBIE_SPEED), crate::replicated_npc()));
