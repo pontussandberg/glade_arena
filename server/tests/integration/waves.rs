@@ -1240,3 +1240,19 @@ fn no_trading_from_where_we_stood_on_the_last_map() {
     p.ask(RoomRequest::Buy(Item::EchoStone));
     p.until(Duration::from_secs(3), "given the echo stone", |p| p.satchel().is_some_and(|s| s.level(Item::EchoStone) == 1));
 }
+
+/// A fighter spawned in the frame a trade is asked for (a class tried on in practice) stands
+/// where it's spawned till it's placed, which on the crossing is by the merchant: no trade from
+/// there.
+#[test]
+fn no_trading_before_a_fresh_fighter_is_placed() {
+    let mut p = Party::new(5916, "javelinist", false);
+    p.ask(RoomRequest::Practice(MapId::Crossing));
+    p.until(Duration::from_secs(10), "practicing", |p| p.room().is_some_and(|r| r.practice) && p.satchel().is_some());
+    p.client.world_mut().resource_mut::<ChosenClass>().0 = Some(class_id("revenant"));
+    p.ask(RoomRequest::Buy(Item::EchoStone));
+    p.until(Duration::from_secs(5), "the trade answered", |p| notice(p).is_some() || p.satchel().is_some_and(|s| s.level(Item::EchoStone) > 0));
+    assert_eq!(notice(&p).as_deref(), Some("You've only just got here"));
+    p.until(Duration::from_secs(5), "the revenant in", |p| player::<ClassId>(&mut p.server, 1) == Some(class_id("revenant")));
+    assert_eq!(p.satchel().map_or(0, |s| s.level(Item::EchoStone)), 0, "traded before being placed");
+}
