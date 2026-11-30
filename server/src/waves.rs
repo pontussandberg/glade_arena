@@ -156,6 +156,9 @@ pub(crate) struct Run {
     pub(crate) fought: bool,
     /// The tick it was lost on (`RunPhase::Over`): its end is shown from then.
     over_at: u32,
+    /// Someone has been in its arena: the first shop's time runs from then, not from when the
+    /// run was made (a run of one's own is made before its player has picked who to play).
+    entered: bool,
     /// Everyone was ready: the wave comes at this tick (sooner than the shop's own end), unless
     /// someone isn't any more.
     ready_by: Option<u32>,
@@ -197,6 +200,7 @@ impl Run {
             deaths: 0,
             fought: false,
             over_at: 0,
+            entered: false,
             ready_by: None,
             from: wave,
             party: Vec::new(),
@@ -397,6 +401,15 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, of_th
                 (true, soon) => soon,
                 (false, _) => None,
             };
+            // The first shop opens as the first fighter comes in: its time is counted from there.
+            if !run.entered {
+                if fighters.is_empty() {
+                    return;
+                }
+                run.entered = true;
+                run.phase = RunPhase::Shop { until: now + FIRST_SHOP_TICKS };
+                return;
+            }
             if now < run.shop_ends(until) {
                 return;
             }
