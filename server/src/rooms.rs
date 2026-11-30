@@ -80,9 +80,59 @@ impl Plugin for RoomsPlugin {
         app.add_systems(
             Update,
             // A class picked with a request (practice, the way in) is known when it's handled.
-            (greet, handle_class_choices, handle_requests, take_out_idle, send_updates, end_lingering).chain().in_set(RoomSystems),
+            (greet, handle_class_choices, handle_requests, take_out_idle, send_updates, end_lingering, drop_the_silent).chain().in_set(RoomSystems),
         );
+        app.add_observer(keep_to_a_few_an_address);
         app.add_systems(FixedUpdate, note_activity);
+    }
+}
+
+/// The most connections taken from one address at once, how long a connection may go without
+/// saying who it is (`Hello`) before it's dropped, and how many room requests a guest may make:
+/// so many a second, and so many at once after a quiet spell. The server holds only so many
+/// connections and one loop runs every room, so one machine isn't let take them all, or keep the
+/// loop busy making and closing rooms. (This machine's own address is let be: bots and tests
+/// come from it by the dozen.)
+const MOST_FROM_AN_ADDRESS: usize = 6;
+const HELLO_WITHIN: Duration = Duration::from_secs(10);
+const REQUESTS_A_SECOND: f32 = 20.0;
+const REQUESTS_AT_ONCE: f32 = 40.0;
+
+/// A connection from an address that already has `MOST_FROM_AN_ADDRESS` is closed again.
+fn keep_to_a_few_an_address(trigger: On<Add, Connected>, links: Query<(Entity, &PeerAddr), (With<ClientOf>, With<Connected>)>, mut commands: Commands) {
+    let Ok((_, addr)) = links.get(trigger.entity) else { return };
+    let ip = addr.0.ip();
+    if ip.is_loopback() {
+        return;
+    }
+    let others = links.iter().filter(|(link, other)| *link != trigger.entity && other.0.ip() == ip).count();
+    if others >= MOST_FROM_AN_ADDRESS {
+        warn!(others, "too many connections from one address: this one is closed");
+        commands.entity(trigger.entity).try_insert(lightyear::connection::client::Disconnecting);
+    }
+}
+
+/// A connection that hasn't said who it is within `HELLO_WITHIN` is closed: it holds a place a
+/// player could have, and a client says hello at once.
+fn drop_the_silent(
+    time: Res<Time<Real>>,
+    lobby: Res<Lobby>,
+    links: Query<Entity, (With<ClientOf>, With<Connected>)>,
+    mut since: Local<HashMap<Entity, Duration>>,
+    mut commands: Commands,
+) {
+    let now = time.elapsed();
+    since.retain(|link, _| links.contains(*link) && !lobby.guests.contains_key(link));
+    for link in &links {
+        if lobby.guests.contains_key(&link) {
+            continue;
+        }
+        let first_seen = *since.entry(link).or_insert(now);
+        if now.saturating_sub(first_seen) > HELLO_WITHIN {
+            warn!(?link, "a connection never said hello: closed");
+            since.remove(&link);
+            commands.entity(link).try_insert(lightyear::connection::client::Disconnecting);
+        }
     }
 }
 
@@ -164,6 +214,10 @@ struct Guest {
     /// removing one are commands, done after the system asking, and a second message handled in
     /// the same run would see the world as it was before the first.
     fighter: Option<Entity>,
+    /// How many room requests they may still make just now, and when that was last added to
+    /// (`REQUESTS_A_SECOND`).
+    requests_left: f32,
+    requests_at: Duration,
     /// The entry on the leaderboards they may still name: which run (its index there) and which
     /// of its fighters they are.
     naming: Option<(usize, usize)>,
@@ -661,6 +715,8 @@ fn greet(
                 satchel: Satchel::default(),
                 ready: false,
                 fighter: None,
+                requests_left: REQUESTS_AT_ONCE,
+                requests_at: ctx.time.elapsed(),
                 naming: None,
             });
             ctx.send(link, LobbyEvent::Welcome { guest_id: id, name });
@@ -683,6 +739,13 @@ fn handle_requests(
             let now = ctx.time.elapsed();
             let Some(guest) = lobby.guests.get_mut(&link) else { continue };
             guest.active_at = now;
+            // No more than so many a second: one past that is dropped, unanswered.
+            guest.requests_left = (guest.requests_left + now.saturating_sub(guest.requests_at).as_secs_f32() * REQUESTS_A_SECOND).min(REQUESTS_AT_ONCE);
+            guest.requests_at = now;
+            if guest.requests_left < 1.0 {
+                continue;
+            }
+            guest.requests_left -= 1.0;
             if let Err(why) = handle(&mut lobby, &mut allocator, &mut ctx, link, request) {
                 ctx.send(link, LobbyEvent::Refused(why.into()));
             }
