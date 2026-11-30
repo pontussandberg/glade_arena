@@ -64,10 +64,9 @@ const BAR_HEIGHT: f32 = 2.3;
 const CAST_BAR_HEIGHT: f32 = 6.0;
 /// Whether the cast bar is drawn at all, under anyone's health bar: off for now.
 const CAST_BAR_SHOWN: bool = false;
-/// Our own stamina hangs between the two, as wide and a share as thick.
+/// Our own stamina hangs between the two, as wide: its fill this share as thick as the health
+/// bar's fill (what's seen of each, inside its frame).
 const STAMINA_BAR_SHARE: f32 = 0.25;
-/// No thinner than this, its frame included: there's a fill left to see.
-const STAMINA_BAR_LEAST: f32 = 4.0;
 /// Our own bars on the screen while we see through our fighter's eyes
 /// (`CameraMode::through_my_eyes`), where there's no head of ours to hang them over: the health
 /// bar's size (about as thick as the item bar it stands over; the stamina bar lies along its
@@ -483,9 +482,10 @@ fn draw_bars(
 const HEALTH_INK: Color = Color::srgb(0.36, 0.78, 0.42);
 const STAMINA_INK: Color = Color::srgb(0.96, 0.80, 0.22);
 
-/// How thick the stamina bar by a health bar of `size` is: a share of its thickness.
+/// How thick the stamina bar by a health bar of `size` is, frame and all: its fill a share
+/// (`STAMINA_BAR_SHARE`) of the health bar's fill, each a frame's two edges thinner than its bar.
 fn stamina_bar_height(size: Vec2) -> f32 {
-    (size.y * STAMINA_BAR_SHARE).round().max(STAMINA_BAR_LEAST)
+    ((size.y - 2.0) * STAMINA_BAR_SHARE).round() + 2.0
 }
 
 /// The colors every bar is drawn in, made linear once for all of them.
