@@ -256,7 +256,16 @@ fn tick_every(max_hp: i32, width: f32) -> i32 {
     HP_PER_TICK * tough.max(close).max(1)
 }
 
-/// Where a fighter's health bar is, over its head, in the world.
+/// How far over the top of a fighter's head its health bar's middle is (meters).
+const BAR_OVER_HEAD: f32 = 0.3;
+
+/// Where a fighter of `class`, drawn `size` big, has its health bar: a set way over the top of
+/// its head, as tall as its figure stands (`rig::figure_top`), from where it's put down.
+fn bar_over(body: &Transform, class: ClassId, size: f32) -> Vec3 {
+    body.translation + Vec3::Y * (crate::rig::figure_top(class.def().figure()) * size + BAR_OVER_HEAD)
+}
+
+/// Where what's thrown up off a fighter's bar starts from (a damage number), in the world.
 fn bar_point(body: &Transform, size: f32) -> Vec3 {
     body.translation + Vec3::Y * BAR_HEIGHT * size.max(0.8)
 }
@@ -424,7 +433,7 @@ fn draw_bars(
             None => *body,
         };
         let body = &steady;
-        let over = bar_point(body, height);
+        let over = bar_over(body, *class, height);
         let hidden = !is_me
             && map.as_ref().is_some_and(|map| {
                 if sight.0.is_none() || frame.0.wrapping_add(fighter.index_u32()) % SIGHT_FRAMES == 0 {
@@ -457,7 +466,7 @@ fn draw_bars(
         // it over (and looking up would find it).
         if !(is_me && eyes)
             && !hidden
-            && let Some(middle) = over_bar(camera, camera_transform, body, height)
+            && let Ok(middle) = camera.world_to_viewport(camera_transform, over)
         {
             let pop = 1.0 + CRIT_BAR_POP * (1.0 - (now - trail.crit_at) / CRIT_BAR_POP_SECONDS).max(0.0).powi(2);
             let size = bar_size(*class, elite);

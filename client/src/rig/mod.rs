@@ -116,6 +116,24 @@ const STRIDES_PER_METER: f32 = 0.4;
 pub(crate) fn drawn_size(class: ClassId, elite: bool) -> f32 {
     class.def().hit_size(elite)
 }
+
+/// How tall `figure` stands, from under its feet to the top of its head (hood, hat and all) or
+/// of whatever of its body reaches higher, at the figure's own scale (`Moves::scale`) and before
+/// a fighter's size (`drawn_size`): worked out once from its meshes, so what hangs over a
+/// fighter's head (its bars) clears it whichever figure it is.
+pub(crate) fn figure_top(figure: &str) -> f32 {
+    use bevy::camera::primitives::MeshAabb;
+    thread_local! {
+        static TOPS: std::cell::RefCell<HashMap<String, f32>> = std::cell::RefCell::default();
+    }
+    TOPS.with_borrow_mut(|tops| {
+        *tops.entry(figure.to_string()).or_insert_with(|| {
+            let top = |mesh: &Mesh| mesh.compute_aabb().map_or(0.0, |aabb| aabb.center.y + aabb.half_extents.y);
+            let head = RIG_NECK.y + top(&arena::fighter_rig(figure).head);
+            head.max(top(&arena::fighter_mesh(figure))) * moves(figure).scale
+        })
+    })
+}
 /// A weapon that grows to strike (a class with a `follow_up`: as it's drawn, and while that's
 /// armed): how much bigger it grows, how quickly it grows to stay armed (per second,
 /// exponential), and how much further its strike smears out, so it reaches its lane's far end.
@@ -890,4 +908,18 @@ mod tests {
     /// rate: the arm snaps through the throw in a few frames at the lowest, which only roughly
     /// follow it.
     const RELEASE_HEIGHT_SLACK: [(f32, f32); 3] = [(30.0, 0.15), (60.0, 0.04), (144.0, 0.02)];
+}
+
+#[cfg(test)]
+mod figure_tests {
+    /// Every figure stands taller than its neck and no taller than a figure could: the height
+    /// its bars hang over is its own, worked out from its meshes.
+    #[test]
+    fn every_figure_has_a_top_over_its_neck() {
+        for figure in ["revenant", "javelinist", "frost_mage", "zombie"] {
+            let (top, neck) = (super::figure_top(figure), super::RIG_NECK.y * super::moves(figure).scale);
+            println!("{figure}: {top:.2} m to the top of its head, neck at {neck:.2}");
+            assert!(top > neck + 0.1 && top < neck + 1.2, "{figure} stands {top} m tall with its neck at {neck}");
+        }
+    }
 }
