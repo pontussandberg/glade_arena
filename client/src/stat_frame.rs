@@ -193,7 +193,6 @@ fn stats(def: &ClassDef) -> [(&'static str, String, Option<String>); 4] {
 struct StaminaRules {
     sprint_speed: f32,
     sprint_ticks: u32,
-    sprint_reserve: f32,
     roll_speed: f32,
     roll_ticks: u32,
     roll_cost: f32,
@@ -208,7 +207,6 @@ fn stamina_rules(_def: &ClassDef) -> StaminaRules {
     StaminaRules {
         sprint_speed: SPRINT_SPEED,
         sprint_ticks: SPRINT_TICKS,
-        sprint_reserve: SPRINT_RESERVE,
         roll_speed: ROLL_SPEED,
         roll_ticks: ROLL_TICKS,
         roll_cost: ROLL_COST,
@@ -238,10 +236,9 @@ fn stamina_lines(def: &ClassDef) -> Vec<String> {
     vec![
         format!("You have {} stamina. Only sprinting and rolling spend it: attacks and abilities don't.", plain(FULL_STAMINA)),
         format!(
-            "Sprint (hold Shift): {}% faster, for {} stamina a second. Run the bar empty and the next sprint starts at {} or more.",
+            "Sprint (hold Shift): {}% faster, for {} stamina a second, for as long as there's any left.",
             plain(((rules.sprint_speed - 1.0) * 100.0).round()),
             per_second(rules.sprint_ticks),
-            of_bar(rules.sprint_reserve),
         ),
         format!(
             "Roll (Q left, E right): {} stamina. It throws you {} m sideways at {}x your walking speed.",
@@ -433,7 +430,6 @@ mod tests {
         told(0, "100 stamina".to_string());
         told(1, format!("{}% faster", ((SPRINT_SPEED - 1.0) * 100.0).round()));
         told(1, format!("for {} stamina a second", (100.0 / secs(SPRINT_TICKS)).round()));
-        told(1, format!("starts at {} or more", (SPRINT_RESERVE * 100.0).round()));
         told(2, format!("{} stamina", (ROLL_COST * 100.0).round()));
         told(2, format!("{} m sideways", plain((def.move_speed * ROLL_SPEED * secs(ROLL_TICKS) * 10.0).round() / 10.0)));
         told(3, format!("refill {} s after", plain(secs(STAMINA_REST_TICKS))));

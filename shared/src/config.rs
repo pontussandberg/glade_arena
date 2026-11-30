@@ -93,13 +93,11 @@ pub const DRAW_SPEED: f32 = 0.5;
 /// How many times as fast as it walks a fighter sprints, and how long a full bar lasts it.
 pub const SPRINT_SPEED: f32 = 1.33;
 pub const SPRINT_TICKS: u32 = 4 * TICK_HZ as u32;
-/// How long after a fighter last spent any its bar waits before it starts to refill, and how
-/// long an empty one then takes to fill.
-pub const STAMINA_REST_TICKS: u32 = 3 * TICK_HZ as u32 / 4;
+/// How long after a fighter last spent any its bar waits before it starts to refill (from the
+/// latest spending, however little: spending it in dribbles keeps it from ever filling), and
+/// how long an empty one then takes to fill.
+pub const STAMINA_REST_TICKS: u32 = 5 * TICK_HZ as u32 / 4;
 pub const STAMINA_REFILL_TICKS: u32 = 3 * TICK_HZ as u32;
-/// How much of the bar (a share of it) a sprint needs to start: one that ran the bar empty
-/// starts again only once this much has come back, not in fits with every drop that has.
-pub const SPRINT_RESERVE: f32 = 0.2;
 // A roll (`protocol::Rolling`): a quick burst over the ground, sideways of where the camera
 // looks, on the same stamina. It dodges by getting out of the way: nothing it's hit by misses.
 /// How many times as fast as it walks a fighter rolls, and for how long: together, how far.

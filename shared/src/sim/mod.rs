@@ -675,8 +675,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sprint_is_faster_than_a_walk_runs_the_bar_empty_and_starts_again_only_with_a_reserve() {
-        use crate::config::{SPRINT_RESERVE, SPRINT_SPEED, SPRINT_TICKS, STAMINA_REFILL_TICKS, STAMINA_REST_TICKS};
+    fn a_sprint_is_faster_than_a_walk_runs_the_bar_empty_and_starts_again_with_whatever_comes_back() {
+        use crate::config::{SPRINT_SPEED, SPRINT_TICKS, STAMINA_REFILL_TICKS, STAMINA_REST_TICKS};
         let (class, from) = (fighter(), spawns()[0]);
         let top = class.def().move_speed;
         let way = open_way(from, 12.0);
@@ -697,12 +697,13 @@ mod tests {
         assert!(at(rested).2.left > 0.0, "the bar didn't fill once rested");
         // A turn is on a second's tick: a little before the next one it's long up to speed.
         let walking = (SPRINT_TICKS / TICK_HZ as u32 + 1) * TICK_HZ as u32 - 2;
-        assert!(walking < rested + (SPRINT_RESERVE * STAMINA_REFILL_TICKS as f32) as u32, "the test looks for a walk after the next sprint has started");
+        assert!(walking < rested, "the test looks for a walk after the bar has rested");
         assert!((speed(walking) - top).abs() < top * 0.02, "walking at {} of {top} m/s on an empty bar", speed(walking));
-        // It sprints again only once the reserve is back: not a tick sooner, and then at once.
+        // With Shift still held it sprints on the first of what comes back, at once; and
+        // spending that starts the rest over, so held like this the bar never fills.
         let again = (SPRINT_TICKS + 1..=run.len() as u32).find(|&tick| at(tick).2.sprinting).expect("never sprinted again");
-        assert!(at(again - 1).2.left >= SPRINT_RESERVE, "sprinting again on {} of the bar", at(again - 1).2.left);
-        assert!(at(again - 2).2.left < SPRINT_RESERVE, "waited longer than the reserve to sprint again");
+        assert_eq!(again, rested + 1, "not sprinting on the first that came back");
+        assert!((again..=run.len() as u32).all(|tick| at(tick).2.left < 0.05), "the bar filled with Shift held on it empty");
     }
 
     #[test]

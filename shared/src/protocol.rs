@@ -773,8 +773,7 @@ pub struct Stamina {
     pub left: f32,
     /// The tick it last spent any.
     pub spent_at: u32,
-    /// Whether it sprinted on its last step: a sprint under way runs the bar empty, one starting
-    /// needs `SPRINT_RESERVE` of it.
+    /// Whether it sprinted on its last step.
     pub sprinting: bool,
 }
 
@@ -788,11 +787,12 @@ impl Default for Stamina {
 impl Stamina {
     /// One tick of it, at `tick`: whether its fighter sprints this tick, which it does if it's
     /// `asked` to (Shift held, and walking where a sprint counts: `sim::move_player_boosted`)
-    /// and has it in it. Sprinting spends it; else it fills, once it has rested: from a sprint,
-    /// and from a roll, which it rests from only once that's over (`rolling`).
+    /// and has any left, however little. Sprinting spends it; else it fills, once it has rested
+    /// since it last spent any: from a sprint, and from a roll, which it rests from only once
+    /// that's over (`rolling`).
     pub fn step(&mut self, asked: bool, rolling: bool, tick: u32) -> bool {
-        use crate::config::{SPRINT_RESERVE, SPRINT_TICKS, STAMINA_REFILL_TICKS, STAMINA_REST_TICKS};
-        let sprints = asked && !rolling && if self.sprinting { self.left > 0.0 } else { self.left >= SPRINT_RESERVE };
+        use crate::config::{SPRINT_TICKS, STAMINA_REFILL_TICKS, STAMINA_REST_TICKS};
+        let sprints = asked && !rolling && self.left > 0.0;
         if sprints {
             self.left = (self.left - 1.0 / SPRINT_TICKS as f32).max(0.0);
             self.spent_at = tick;
