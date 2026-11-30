@@ -238,6 +238,9 @@ struct Guest {
     /// connect again by then. Whether they were in the arena playing when it dropped.
     away_until: Option<Duration>,
     was_playing: bool,
+    /// The key they were welcomed with, known only to them: a client claims its own id, and
+    /// others in a room see it, so the id alone doesn't let anyone into a held place.
+    rejoin: u64,
     /// How many room requests and class picks they may still make just now, and when that was
     /// last added to (`REQUESTS_A_SECOND`).
     requests_left: f32,
@@ -587,6 +590,8 @@ impl Lobby {
         for member in &room.members {
             if let Some(guest) = self.guests.get_mut(member) {
                 guest.playing = false;
+                // One whose place is held comes back to the lobby too, not into a match.
+                guest.was_playing = false;
                 guest.ready = false;
                 guest.fighter = None;
             }
@@ -744,13 +749,14 @@ fn greet(
     mut ctx: Ctx,
 ) {
     for (link, remote, mut receiver) in &mut links {
-        for Hello { guest_name: stored } in receiver.receive() {
+        for Hello { guest_name: stored, rejoin } in receiver.receive() {
             if lobby.guests.contains_key(&link) {
                 continue;
             }
             // Back within the time their place in a match was held: who they were, in the room
             // they were in, their fighter theirs again as it stands.
-            if let Some(place) = lobby.guests.iter().find(|(_, guest)| guest.away_until.is_some() && guest.peer == remote.0).map(|(place, _)| *place) {
+            let held = |guest: &Guest| guest.away_until.is_some() && guest.peer == remote.0 && rejoin == Some(guest.rejoin);
+            if let Some(place) = lobby.guests.iter().find(|(_, guest)| held(guest)).map(|(place, _)| *place) {
                 lobby.rekey(place, link);
                 ctx.commands.entity(place).try_despawn();
                 let now = ctx.time.elapsed();
@@ -758,7 +764,7 @@ fn greet(
                 guest.away_until = None;
                 guest.playing = guest.was_playing;
                 guest.active_at = now;
-                let (id, name, fighter, playing) = (guest.id, guest.name.clone(), guest.fighter, guest.playing);
+                let (id, name, fighter, playing, rejoin) = (guest.id, guest.name.clone(), guest.fighter, guest.playing, guest.rejoin);
                 if let Some(fighter) = fighter {
                     let mut fighter = ctx.commands.entity(fighter);
                     fighter.try_insert(ControlledBy { owner: link, lifetime: Lifetime::Persistent });
@@ -769,7 +775,7 @@ fn greet(
                 let nets = lobby.nets_of(link, None);
                 ctx.commands.entity(link).try_insert(nets);
                 info!(client = ?remote.0, guest = id, name, "guest back in their held place");
-                ctx.send(link, LobbyEvent::Welcome { guest_id: id, name });
+                ctx.send(link, LobbyEvent::Welcome { guest_id: id, name, rejoin, resumed: true });
                 ctx.send(link, LobbyEvent::RoomList(lobby.list()));
                 ctx.send(link, LobbyEvent::HighScores(lobby.scores.boards()));
                 continue;
@@ -789,6 +795,7 @@ fn greet(
             lobby.next_guest += 1;
             let id = lobby.next_guest;
             info!(client = ?remote.0, guest = id, name, "guest arrived");
+            let rejoin = fastrand::u64(..);
             lobby.guests.insert(link, Guest {
                 id,
                 name: name.clone(),
@@ -806,11 +813,12 @@ fn greet(
                 fighter: None,
                 away_until: None,
                 was_playing: false,
+                rejoin,
                 requests_left: REQUESTS_AT_ONCE,
                 requests_at: ctx.time.elapsed(),
                 naming: None,
             });
-            ctx.send(link, LobbyEvent::Welcome { guest_id: id, name });
+            ctx.send(link, LobbyEvent::Welcome { guest_id: id, name, rejoin, resumed: false });
             let list = lobby.list();
             ctx.send(link, LobbyEvent::RoomList(list));
             ctx.send(link, LobbyEvent::HighScores(lobby.scores.boards()));
@@ -1654,7 +1662,8 @@ fn take_out_idle(mut lobby: ResMut<Lobby>, timeout: Res<AfkTimeout>, mut next: L
     let idle: Vec<Entity> = lobby
         .guests
         .iter()
-        .filter(|(_, g)| g.room.is_some() && now.saturating_sub(g.active_at) > timeout.0)
+        // A held place isn't idle: it's given up in its own time (`give_up_held_places`).
+        .filter(|(_, g)| g.room.is_some() && g.away_until.is_none() && now.saturating_sub(g.active_at) > timeout.0)
         .map(|(link, _)| *link)
         .collect();
     for link in idle {
@@ -1764,16 +1773,16 @@ fn end_lingering(mut commands: Commands, timeline: Res<LocalTimeline>, mut lobby
     }
 }
 
-/// A disconnected client leaves their room (their fighter goes with the link anyway) and stops
-/// being a guest.
+/// A disconnected client leaves their room (their fighter with them) and stops being a guest,
+/// unless their place in a match is held for them.
 fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>, mut ctx: Ctx) {
     let link = trigger.entity;
     // In a match with others, their place is held a while (`HELD_FOR`) under a stand-in for the
     // link that's gone: still a member, their fighter left standing where it was, taking no
     // orders, struck and killed like any other (`Unmanned`), till they're back or the time is up
     // (`give_up_held_places`). A run of one's own, or practice, ends with the connection.
-    let held = lobby.guests.get(&link).and_then(|guest| guest.room).and_then(|key| lobby.rooms.get(&key)).is_some_and(|room| room.started && !room.solo && !room.practice);
-    if held {
+    let held = lobby.guests.get(&link).and_then(|guest| guest.room).filter(|key| lobby.rooms.get(key).is_some_and(|room| room.started && !room.solo && !room.practice && room.members.len() > 1));
+    if let Some(key) = held {
         let place = ctx.commands.spawn(Name::from("A dropped player's place")).id();
         let now = ctx.time.elapsed();
         let guest = lobby.guests.get_mut(&link).expect("just found");
@@ -1789,6 +1798,15 @@ fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>,
         }
         info!(guest = guest.id, name = guest.name, "connection dropped in a match: their place is held");
         lobby.rekey(link, place);
+        // One who's gone can't lead (start the next match, change the map): the next member
+        // still here does, if there is one.
+        let Lobby { rooms, guests, .. } = &mut *lobby;
+        if let Some(room) = rooms.get_mut(&key)
+            && room.leader == place
+            && let Some(next) = room.members.iter().copied().find(|member| guests.get(member).is_some_and(|guest| guest.away_until.is_none()))
+        {
+            room.leader = next;
+        }
         return;
     }
     leave(&mut lobby, &mut ctx, link);

@@ -910,10 +910,12 @@ impl PlayerCommand {
 pub struct ChooseClass(pub ClassId);
 
 /// First thing after connecting: who we were last time (kept by the browser), to be called that
-/// again if the name is free. The server answers `LobbyEvent::Welcome`.
+/// again if the name is free, and the key we were given then (`LobbyEvent::Welcome`), to be let
+/// back into a place held for us. The server answers `LobbyEvent::Welcome`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Hello {
     pub guest_name: Option<String>,
+    pub rejoin: Option<u64>,
 }
 
 /// Asks about rooms, from the browser or a room's lobby. The server answers with
@@ -974,8 +976,10 @@ pub enum RoomRequest {
 /// What the server tells a client about guests and rooms.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum LobbyEvent {
-    /// Who we are, for as long as we're connected.
-    Welcome { guest_id: u32, name: String },
+    /// Who we are, for as long as we're connected: with a key known only to us, which lets us
+    /// back into our place if it's held for us after the connection drops (`Hello::rejoin`), and
+    /// whether we're back in such a place now (if not, we're a new guest, in no room).
+    Welcome { guest_id: u32, name: String, rejoin: u64, resumed: bool },
     /// Every room, while we're in the browser: on arrival and whenever it changes.
     RoomList(Vec<RoomSummary>),
     /// The room we're in, whenever anything in it changes.

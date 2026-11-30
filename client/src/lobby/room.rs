@@ -292,7 +292,8 @@ pub(super) fn show_status(
     let Ok((connected, disconnected)) = client.single() else { return };
     let text = match (connected, disconnected) {
         (true, _) => notice.0.clone().unwrap_or_default(),
-        (false, true) => "Can't reach the server. Reload to try again".to_string(),
+        // We'd reached it to be in a room, so it's tried again by itself for a while (`connect_again`).
+        (false, true) => "Cut off from the server: trying again. Reload if it doesn't come back".to_string(),
         (false, false) => "Connecting...".to_string(),
     };
     if status.0 != text {
