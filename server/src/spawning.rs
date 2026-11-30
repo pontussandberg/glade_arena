@@ -108,11 +108,11 @@ pub(crate) fn spawn_shopkeeper(commands: &mut Commands, room: InRoom, at: Vec2) 
 pub(super) fn place_players(
     mut commands: Commands,
     lobby: Res<Lobby>,
-    mut players: Query<(Entity, &PlayerId, &InRoom, &mut Pos, Option<&mut PlayerInput>, Has<NeedsSpawnPoint>, Has<Replicate>)>,
+    mut players: Query<(Entity, &PlayerId, &InRoom, &mut Pos, (Option<&mut PlayerInput>, Option<&mut Rolling>), Has<NeedsSpawnPoint>, Has<Replicate>)>,
 ) {
     let mut placed: Vec<(InRoom, Vec2)> =
         players.iter().filter(|(.., waiting, _)| !waiting).map(|(_, _, room, pos, ..)| (*room, pos.0)).collect();
-    for (entity, id, room, mut pos, input, waiting, replicated) in &mut players {
+    for (entity, id, room, mut pos, (input, rolling), waiting, replicated) in &mut players {
         if !waiting {
             continue;
         }
@@ -121,6 +121,11 @@ pub(super) fn place_players(
         // Wherever it was walking to before, it doesn't walk there from here.
         if let Some(mut input) = input {
             input.move_to = None;
+        }
+        // Nor does a roll it was in the middle of (a living fighter moved with its room's map)
+        // throw it on from here.
+        if let Some(mut rolling) = rolling {
+            rolling.set_if_neq(Rolling::default());
         }
         let mut player = commands.entity(entity);
         player.try_remove::<NeedsSpawnPoint>();
