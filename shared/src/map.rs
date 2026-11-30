@@ -1484,9 +1484,17 @@ pub struct Pursuit {
     climbing: Option<u32>,
     /// Which segment of its route it was on last (`Map::pursue_dir`).
     hint: (IVec2, usize),
+    /// It fell off a climb it gave up, and hasn't got anywhere since (`fell`).
+    fell: bool,
 }
 
 impl Pursuit {
+    /// Whether it fell off a climb it gave up, and has had no route on foot nor stood by its prey
+    /// since: walking back and climbing again haven't got it anywhere yet.
+    pub fn fell(&self) -> bool {
+        self.fell
+    }
+
     /// What it does this tick, from where it is (and how high its feet are) after a prey where
     /// it is (and its feet): `field` is its room's flow field toward its prey.
     pub fn act(&mut self, map: &Map, field: Option<&FlowField>, (pos, feet): (Vec2, f32), (prey, prey_feet): (Vec2, f32), now: u32) -> Act {
@@ -1496,6 +1504,7 @@ impl Pursuit {
         if !aloft && map.on_foot(prey, prey_feet) && field.is_some_and(|field| map.routed(field, pos)) {
             self.approach = None;
             self.climbing = None;
+            self.fell = false;
             return match map.pursue_dir(pos, prey, &mut self.hint).or_else(|| field.and_then(|f| map.steer(Some(f), pos, prey).1.try_normalize())) {
                 Some(dir) => Act::Walk(dir),
                 None => Act::Idle,
@@ -1508,6 +1517,7 @@ impl Pursuit {
         let level = prey_floor - STEP_UP;
         if stands && pos.distance(prey) <= PURSUIT_REACH && feet >= level && feet <= prey_floor + STEP_UP {
             self.climbing = None;
+            self.fell = false;
             return Act::Idle;
         }
         let climb = || {
@@ -1536,9 +1546,11 @@ impl Pursuit {
             if now < until {
                 return climb();
             }
-            // Given up: it lets go, and comes at it afresh from where it lands.
+            // Given up: it lets go, and comes at it afresh from where it lands. Off the face of
+            // what it was climbing, not stood on anything, it falls.
             self.climbing = None;
             self.approach = None;
+            self.fell |= !stands;
             return Act::Idle;
         }
         if !stands {
