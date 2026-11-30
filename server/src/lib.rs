@@ -66,8 +66,9 @@ pub enum Certificate {
     SelfSigned { digest_out: Option<PathBuf> },
     /// A real certificate (deployed: the one Caddy gets from Let's Encrypt), as PEM files. Waited
     /// for if they're not there yet (Caddy may still be getting it), and when the certificate
-    /// file changes (renewed), the server exits to be restarted with the new one: a running
-    /// WebTransport server can't swap certificates.
+    /// file changes (renewed), the server exits to be restarted with the new one once no one is in
+    /// a room (or after a while regardless): a running WebTransport server can't swap
+    /// certificates.
     Pem { cert: PathBuf, key: PathBuf },
 }
 

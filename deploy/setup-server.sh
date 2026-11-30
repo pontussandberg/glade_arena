@@ -11,7 +11,7 @@
 #   - Caddy serves the web client on https://DOMAIN and gets (and renews) its certificate from
 #     Let's Encrypt. The game server's WebTransport needs a certificate too, the same one: a copy
 #     it can read goes to /var/lib/arena/tls whenever Caddy gets a new one, and the server
-#     restarts itself to load it
+#     restarts itself to load it once no one is in a room
 #   - systemd service `arena` (from arena.service next to this script), logs in the journal
 #   - firewall: SSH, 80 and 443 TCP (the page), 5888 UDP (the game)
 #   - SSH: key login only (if root already has a key)
@@ -113,7 +113,7 @@ step "Certificate copy for the game server"
 cat > /usr/local/bin/arena-cert-sync <<EOF
 #!/bin/sh
 # Copies Caddy's certificate for $DOMAIN where the game server (user $APP_USER) can read it. The
-# server notices the new certificate and restarts itself to load it.
+# server notices the new certificate and restarts itself to load it once no one is in a room.
 set -e
 src="$CADDY_CERTS/$DOMAIN"
 [ -f "\$src/$DOMAIN.crt" ] && [ -f "\$src/$DOMAIN.key" ] || exit 0

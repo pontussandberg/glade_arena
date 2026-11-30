@@ -26,8 +26,8 @@ pub(super) fn identity(app: &mut App, certificate: Certificate) -> Identity {
 
 /// How often to check whether the certificate was renewed.
 const CERT_CHECK_EVERY: Duration = Duration::from_secs(600);
-/// With a renewed certificate waiting: how often to look whether everyone has gone, and how long
-/// to wait for that at most.
+/// With a renewed certificate waiting: how often to look whether every room is empty, and how
+/// long to wait for that at most.
 const EMPTY_CHECK_EVERY: Duration = Duration::from_secs(10);
 const RESTART_WITHIN: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -82,7 +82,7 @@ fn load_pem(cert: &std::path::Path, key: &std::path::Path) -> Identity {
 }
 
 /// Once the certificate file holds a new certificate (or its key file a new key), exits to be
-/// restarted with it (see `Certificate::Pem`): when no one is connected, so no game is cut off,
+/// restarted with it (see `Certificate::Pem`): when no one is in a room, so no game is cut off,
 /// or after `RESTART_WITHIN` at the latest (a renewal comes weeks before the old one runs out,
 /// so there's that long to wait for a quiet moment). By what the files hold, not when they were
 /// written: the same ones copied over again are no renewal. Neither is a file that can't be read
@@ -92,7 +92,7 @@ fn restart_on_renewal(
     mut next: Local<Duration>,
     mut renewed: Local<Option<Duration>>,
     file: Res<CertificateFile>,
-    lobby: Option<Res<crate::rooms::Lobby>>,
+    lobby: Res<crate::rooms::Lobby>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = time.elapsed();
@@ -103,14 +103,14 @@ fn restart_on_renewal(
         *next = now + CERT_CHECK_EVERY;
         let Some(contents) = read_pem(&file.cert, &file.key) else { return };
         if file.contents.as_ref() != Some(&contents) {
-            info!(target: "arena_server", cert = %file.cert.display(), "the TLS certificate was renewed; restarting with it once no one is connected");
+            info!(target: "arena_server", cert = %file.cert.display(), "the TLS certificate was renewed; restarting with it once no one is in a room");
             *renewed = Some(now);
             *next = now;
         }
         return;
     };
     *next = now + EMPTY_CHECK_EVERY;
-    let empty = lobby.is_none_or(|lobby| lobby.no_one_here());
+    let empty = lobby.no_one_in_a_room();
     if empty || now.saturating_sub(since) > RESTART_WITHIN {
         info!(target: "arena_server", empty, "exiting to restart with the renewed TLS certificate");
         exit.write(AppExit::Success);
