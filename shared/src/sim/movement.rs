@@ -82,7 +82,7 @@ pub fn move_player(
 /// (`Stamina::roll`); else the press is dropped. While it lasts the fighter is thrown that way
 /// at its pace (`ROLL_SPEED` times its walk, slowed and hasted and bogged down as its walk is),
 /// whatever its keys ask: stepped as a walk is, so what stops a walk stops it and a ledge it
-/// goes off it falls from; and no jumping meanwhile. Over, it leaves the fighter going that
+/// goes off it falls from; and a jump out of it ends it there, taking its burst along. Over, it leaves the fighter going that
 /// fast that way (`motion`), for the ground to slow as it does anything faster than a walk.
 /// Held in place or dashing off, a roll under way is over there and then.
 ///
@@ -129,6 +129,11 @@ pub fn move_player_boosted(
         && stamina.roll(tick)
     {
         rolling.0 = Some(Roll { started_at: tick, dir });
+    }
+    // A jump out of a roll under way ends the roll there, and it takes off with the roll's
+    // burst: the first hop of a run of them. (Not on the tick it starts: it has no burst yet.)
+    if rolling.at(tick).is_some_and(|roll| tick > roll.started_at) && input.jumping() && grounded {
+        rolling.0 = None;
     }
     let roll = rolling.at(tick);
     // Leaving the ground this tick, it isn't slowed by it: it takes off as fast as it went.

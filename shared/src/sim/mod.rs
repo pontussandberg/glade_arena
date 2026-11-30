@@ -894,12 +894,13 @@ mod tests {
         let burst = top * ROLL_SPEED;
         let way = open_way(from, 48.0);
         let speed = |run: &[(Vec2, Motion, Stamina, AttackState, Rolling)], tick: u32| run[tick as usize - 1].1.along.length();
-        // A roll along the way it walks, Space held from then on: off the ground the tick the
-        // roll is over, and again each time it lands.
+        // A roll along the way it walks, Space held from then on: off the ground with the
+        // roll's burst the tick after it starts (a jump ends a roll), and again each time it
+        // lands.
         let ticks = 5 * TICK_HZ as u32;
         let hopped = sprint_ticks(class, from, ticks, |tick| PlayerInput { walk: way, roll: if tick == 2 { way } else { Vec2::ZERO }, jump_held: tick >= 2, ..default() });
         let hops = takeoffs(&hopped);
-        assert_eq!(hops[0], 2 + ROLL_TICKS, "not off the ground as the roll ended: {hops:?}");
+        assert_eq!(hops[0], 3, "not off the ground out of the roll: {hops:?}");
         assert!(hops.len() >= 4, "only {} hops in five seconds", hops.len());
         // Each takeoff costs a little of what it has over a walk, and nothing else does.
         let kept = top + (burst - top) * HOP_KEEP.powi(hops.len() as i32);
