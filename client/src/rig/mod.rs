@@ -299,8 +299,9 @@ fn add_rigs(
         let knees = [(); 2].map(|_| commands.spawn((Transform::from_translation(RIG_KNEE), Visibility::default())).id());
         // A monster's shadow is its body's alone, without its head, limbs, weapon or cloth: every
         // part that casts one is drawn again for the sun, and a crowd of them is what there's
-        // least room for. A hero's is whole.
-        let whole_shadow = class.def().mob.is_none();
+        // least room for. A hero's is whole, and a boss's: it comes alone, and big, where half
+        // a shadow shows.
+        let whole_shadow = class.def().mob.is_none() || class.def().is_boss();
         let mut part = |mesh: &Handle<Mesh>, material: &Handle<PlainMaterial>, at: Vec3| {
             let transform = Transform::from_translation(at);
             let mut part = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), transform));
