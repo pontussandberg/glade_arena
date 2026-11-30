@@ -1073,9 +1073,15 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             if lobby.rooms[&key].solo {
                 return Err("A run of your own is fought or left");
             }
+            let id = lobby.guests[&link].id;
             lobby.guests.get_mut(&link).expect("checked").playing = false;
             let room = lobby.rooms.get_mut(&key).expect("in it");
             room.changed = true;
+            // Their ready goes with them: not counted out in the lobby, nor brought back in to
+            // bring the wave on as they come back.
+            if let Some(run) = room.run.as_mut() {
+                run.ready.retain(|g| *g != id);
+            }
             // With the match on, the fighter stays in it: standing where it was, taking no
             // orders, struck and killed like any other, and theirs again as it is when they come
             // back in. Stepping out is no way out of a fight (nor back in whole). Leaving the
@@ -1334,10 +1340,11 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
         }
         // In a run: ready for the next wave, which cuts the shop's time short. Only from one in
         // the arena playing their fighter: said while still picking who to play (or out in the
-        // lobby), it would bring the wave on as they got in, their shop's time gone.
+        // lobby), it would bring the wave on as they got in, their shop's time gone. Not ready
+        // any more is taken from anyone: it brings nothing on.
         RoomRequest::Ready(ready) => {
             let key = room_key.ok_or("You're not in a room")?;
-            if lobby.fighter(link).is_none() || !lobby.playing(link) {
+            if ready && (lobby.fighter(link).is_none() || !lobby.playing(link)) {
                 return Err("You're not in the arena");
             }
             let id = lobby.guests[&link].id;
@@ -1884,10 +1891,15 @@ fn forget_disconnected(trigger: On<Add, Disconnected>, mut lobby: ResMut<Lobby>,
             ));
         }
         info!(guest = guest.id, name = guest.name, "connection dropped in a match: their place is held");
+        let id = guest.id;
         lobby.rekey(link, place);
+        let Lobby { rooms, guests, .. } = &mut *lobby;
+        // Their ready goes with them, as when stepping out: gone, they can't take it back.
+        if let Some(run) = rooms.get_mut(&key).and_then(|room| room.run.as_mut()) {
+            run.ready.retain(|g| *g != id);
+        }
         // One who's gone can't lead (start the next match, change the map): the next member
         // still here does, if there is one.
-        let Lobby { rooms, guests, .. } = &mut *lobby;
         if let Some(room) = rooms.get_mut(&key)
             && room.leader == place
             && let Some(next) = room.members.iter().copied().find(|member| guests.get(member).is_some_and(|guest| guest.away_until.is_none()))
