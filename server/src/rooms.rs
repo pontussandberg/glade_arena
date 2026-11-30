@@ -1321,8 +1321,14 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             lobby.guests.get_mut(&link).expect("a guest").ready = ready;
             lobby.rooms.get_mut(&key).expect("in it").changed = true;
         }
+        // In a run: ready for the next wave, which cuts the shop's time short. Only from one in
+        // the arena playing their fighter: said while still picking who to play (or out in the
+        // lobby), it would bring the wave on as they got in, their shop's time gone.
         RoomRequest::Ready(ready) => {
             let key = room_key.ok_or("You're not in a room")?;
+            if lobby.fighter(link).is_none() || !lobby.playing(link) {
+                return Err("You're not in the arena");
+            }
             let id = lobby.guests[&link].id;
             let run = lobby.run_mut(key).filter(|run| matches!(run.phase, RunPhase::Shop { .. })).ok_or("No wave to be ready for")?;
             run.ready.retain(|r| *r != id);

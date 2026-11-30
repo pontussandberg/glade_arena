@@ -396,7 +396,8 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, field
     match run.phase {
         RunPhase::Shop { until } => {
             // Everyone in the arena ready: soon. (Not one out in the lobby with a fighter left
-            // standing: they can't ready, and aren't waited for.)
+            // standing: they can't ready, and aren't waited for. Nor is ready taken from one with
+            // no fighter in yet: `RoomRequest::Ready`.)
             let in_arena = members.iter().filter(|(link, _)| manned.contains(link) && fighters.iter().any(|(f, ..)| f == link));
             let all_ready = in_arena.clone().next().is_some() && in_arena.into_iter().all(|(_, id)| run.ready.contains(id));
             // Soon once everyone's ready; the shop's own time again if someone isn't any more.
