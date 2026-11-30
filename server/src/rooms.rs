@@ -900,6 +900,11 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
         }
         RoomRequest::LeaveArena => {
             let key = room_key.ok_or("You're not in a room")?;
+            // A run of one's own has no lobby, and no one to hold the field meanwhile: it's
+            // fought or left, not stepped out of.
+            if lobby.rooms[&key].solo {
+                return Err("A run of your own is fought or left");
+            }
             lobby.guests.get_mut(&link).expect("checked").playing = false;
             let room = lobby.rooms.get_mut(&key).expect("in it");
             room.changed = true;
