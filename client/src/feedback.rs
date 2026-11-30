@@ -45,7 +45,7 @@ impl Plugin for FeedbackPlugin {
 }
 
 /// Bar size in pixels, and how high above a fighter's feet it floats.
-const BAR_SIZE: Vec2 = Vec2::new(76.0, 10.0);
+const BAR_SIZE: Vec2 = Vec2::new(96.0, 14.0);
 /// A monster's (a zombie's): shorter and thinner, so it never reads as a player's.
 const MONSTER_BAR_SIZE: Vec2 = Vec2::new(38.0, 5.0);
 
@@ -64,14 +64,16 @@ const BAR_HEIGHT: f32 = 2.3;
 const CAST_BAR_HEIGHT: f32 = 6.0;
 /// Whether the cast bar is drawn at all, under anyone's health bar: off for now.
 const CAST_BAR_SHOWN: bool = false;
-/// Our own stamina hangs between the two, as wide and thinner still.
-const STAMINA_BAR_HEIGHT: f32 = 5.0;
-/// Our own bars on the screen, always there whichever way the camera looks: the health bar's
-/// size (about as thick as the item bar it stands over) and the stamina bar's thickness (a
-/// small share of that, lying along its top), in pixels, and how far up from the bottom of the
-/// screen the health bar's foot is (clear of the item bar).
+/// Our own stamina hangs between the two, as wide and a share as thick.
+const STAMINA_BAR_SHARE: f32 = 0.25;
+/// No thinner than this, its frame included: there's a fill left to see.
+const STAMINA_BAR_LEAST: f32 = 4.0;
+/// Our own bars on the screen while we see through our fighter's eyes
+/// (`CameraMode::through_my_eyes`), where there's no head of ours to hang them over: the health
+/// bar's size (about as thick as the item bar it stands over; the stamina bar lies along its
+/// top), in pixels, and how far up from the bottom of the screen its foot is (clear of the item
+/// bar).
 const HUD_BAR_SIZE: Vec2 = Vec2::new(340.0, 36.0);
-const HUD_STAMINA_BAR_HEIGHT: f32 = 8.0;
 const HUD_BAR_BOTTOM: f32 = 166.0;
 /// Stamina spent at once, this much of the bar or more, is a chunk its trail holds for
 /// (`update_trail`): a roll's cost is, a sprint's step-by-step drain isn't.
@@ -444,7 +446,8 @@ fn draw_bars(
             pop,
             health: health_fraction,
             trail: trail.fraction,
-            fill_color: relation.copied().unwrap_or(Relation::of(is_me, false)).color().into(),
+            // Ours in a color of its own, whoever else's goes by who they are to us.
+            fill_color: if is_me { HEALTH_INK.into() } else { relation.copied().unwrap_or(Relation::of(is_me, false)).color().into() },
             trail_color: trail.color(now).into(),
             per_tick: tick_every(max_hp, size.x),
             max_hp,
@@ -458,11 +461,13 @@ fn draw_bars(
             && let Some(middle) = over_bar(camera, camera_transform, body, height)
         {
             let pop = 1.0 + CRIT_BAR_POP * (1.0 - (now - trail.crit_at) / CRIT_BAR_POP_SECONDS).max(0.0).powi(2);
-            shown.push((eye.distance(over), bar(middle, bar_size(*class, elite), pop, (STAMINA_BAR_HEIGHT, false))));
+            let size = bar_size(*class, elite);
+            shown.push((eye.distance(over), bar(middle, size, pop, (stamina_bar_height(size), false))));
         }
-        // Ours on the screen as well, over the item bar: drawn last, over every other.
-        if is_me && let Some(middle) = camera.logical_viewport_size().map(hud_bar_middle) {
-            shown.push((0.0, bar(middle, HUD_BAR_SIZE, 1.0, (HUD_STAMINA_BAR_HEIGHT, true))));
+        // Ours through our own eyes: on the screen instead, over the item bar, drawn last, over
+        // every other.
+        if is_me && eyes && let Some(middle) = camera.logical_viewport_size().map(hud_bar_middle) {
+            shown.push((0.0, bar(middle, HUD_BAR_SIZE, 1.0, (stamina_bar_height(HUD_BAR_SIZE), true))));
         }
     }
     shown.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -473,8 +478,15 @@ fn draw_bars(
     }
 }
 
-/// The stamina bar's fill: green, so it's neither the health's color nor the cast bar's pale gold.
-const STAMINA_INK: Color = Color::srgb(0.36, 0.78, 0.42);
+/// Our own health bar's fill, and our stamina bar's: green and yellow, told apart at a glance
+/// from each other and from everyone else's bars.
+const HEALTH_INK: Color = Color::srgb(0.36, 0.78, 0.42);
+const STAMINA_INK: Color = Color::srgb(0.96, 0.80, 0.22);
+
+/// How thick the stamina bar by a health bar of `size` is: a share of its thickness.
+fn stamina_bar_height(size: Vec2) -> f32 {
+    (size.y * STAMINA_BAR_SHARE).round().max(STAMINA_BAR_LEAST)
+}
 
 /// The colors every bar is drawn in, made linear once for all of them.
 struct BarInks {
