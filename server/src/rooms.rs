@@ -938,6 +938,8 @@ fn handle(lobby: &mut Lobby, allocator: &mut RoomAllocator, ctx: &mut Ctx, link:
             join(lobby, ctx, link, key)?;
         }
         RoomRequest::QuickJoin(name) => {
+            // Nothing unseen first, so a hidden mark can't slip "Practice ..." past its check.
+            let name: String = name.chars().filter(|c| room_name_char(*c)).collect();
             // "Practice <map>" (its label, e.g. "Practice Ravenhold"): a practice room of one's
             // own on that map, to walk it in peace; "Practice Ravenhold at 10 -4" starts there
             // (read before the name is cut to length: the room is only ever called "Practice").
