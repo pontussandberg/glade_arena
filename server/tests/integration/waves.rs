@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+use arena_client::ChosenClass;
 use arena_client::bot::BotPlugin;
 use arena_client::rooms::{CurrentRoom, Me as Guest};
 use arena_shared::items::{Item, Satchel};
@@ -900,6 +901,38 @@ fn unreadying_gives_the_shop_its_time_back() {
         p.update();
     }
     assert!(secs(&p).is_some(), "the wave came anyway");
+}
+
+/// A run of one's own is made before its player has picked who to play: the first shop's time
+/// waits for them, and runs from when they're in.
+#[test]
+fn the_first_shop_waits_for_a_fighter() {
+    let server = start_server(5905, |_| {});
+    let client = start_guest_with(1, 5905, "revenant", |client| {
+        client.insert_resource(ChosenClass(None));
+    });
+    let mut p = Party { server, client };
+    p.until(Duration::from_secs(15), "welcomed", |p| p.client.world().get_resource::<Guest>().is_some());
+    p.ask(RoomRequest::PlaySolo);
+    p.until(Duration::from_secs(5), "in the run", |p| p.run().is_some());
+    let secs = |p: &Party| match p.run().map(|r| r.phase) {
+        Some(Phase::Shop { secs_left }) => Some(secs_left),
+        _ => None,
+    };
+    let open = secs(&p).expect("it opens with the shop");
+    // Still picking: the shop's time stands.
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        p.update();
+    }
+    assert!(player::<Health>(&mut p.server, 1).is_none(), "a fighter with no class picked");
+    assert_eq!(secs(&p), Some(open), "the shop's time ran with no one in");
+    // Picked and in: it runs from there.
+    p.client.world_mut().resource_mut::<ChosenClass>().0 = Some(class_id("revenant"));
+    p.until(Duration::from_secs(10), "in the arena", |p| player::<Health>(&mut p.server, 1).is_some());
+    p.until(Duration::from_secs(5), "the shop's time running", |p| secs(p).is_some_and(|s| s < open));
+    let left = secs(&p).unwrap();
+    assert!(left + 2 >= open, "the shop's time didn't run from the fighter coming in: {left}s of {open}s");
 }
 
 /// With no team (practice), your own decoy is still yours: your kegs go for the dummy, never it.

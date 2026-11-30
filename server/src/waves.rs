@@ -405,13 +405,11 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, field
                 (true, soon) => soon,
                 (false, _) => None,
             };
-            // The first shop opens as the first fighter comes in: its time is counted from there.
+            // The first shop's time is held whole until the first fighter comes in, and counted
+            // from there.
             if !run.entered {
-                if fighters.is_empty() {
-                    return;
-                }
-                run.entered = true;
                 run.phase = RunPhase::Shop { until: now + FIRST_SHOP_TICKS };
+                run.entered = !fighters.is_empty();
                 return;
             }
             if now < run.shop_ends(until) {
