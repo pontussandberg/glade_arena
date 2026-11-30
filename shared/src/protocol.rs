@@ -320,20 +320,36 @@ impl Chilled {
     /// A hit at `now` applies `chill`, from the next tick. Its slow is kept beside the others
     /// running, for its own time: one as strong as it already there is renewed instead, and
     /// with no place left it takes the place of the one that would matter least (over already,
-    /// or else the weakest). A root extends a running one.
+    /// else outdone by another that's as strong and lasts as long, else the weakest). A root
+    /// extends a running one.
     pub fn apply(&mut self, chill: Chill, now: u32) {
         if chill.slow > 0.0 && chill.slow_ticks > 0 {
             let next = now as TickTime + 1.0;
+            // Outdone: another running is at least as strong and lasts at least as long, so this
+            // one is never the one that slows, and losing it loses nothing.
+            let outdone = |i: usize| {
+                let slow = self.slows[i];
+                (0..SLOWS).any(|j| {
+                    let other = self.slows[j];
+                    j != i && other.span.covers(next) && other.by >= slow.by && other.span.until >= slow.span.until
+                })
+            };
             let place = match self.slows.iter().position(|slow| slow.by == chill.slow && slow.span.covers(next)) {
                 Some(same) => same,
                 None => {
-                    // Over ones first (they count as no slow at all), then the weakest.
-                    let weight = |slow: &Slow| if slow.span.covers(next) { slow.by } else { 0.0 };
-                    (0..SLOWS).min_by(|a, b| weight(&self.slows[*a]).total_cmp(&weight(&self.slows[*b]))).unwrap_or(0)
+                    // Over ones first (they count as no slow at all), then outdone ones, then the weakest.
+                    let rank = |i: usize| {
+                        let slow = self.slows[i];
+                        if !slow.span.covers(next) { (0, 0.0) } else if outdone(i) { (1, slow.by) } else { (2, slow.by) }
+                    };
+                    (0..SLOWS).min_by(|a, b| {
+                        let (a, b) = (rank(*a), rank(*b));
+                        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                    }).unwrap_or(0)
                 }
             };
             let kept = self.slows[place];
-            let stronger_runs = kept.span.covers(next) && kept.by > chill.slow;
+            let stronger_runs = kept.span.covers(next) && kept.by > chill.slow && !outdone(place);
             if !stronger_runs {
                 let span = if kept.by == chill.slow { kept.span } else { Span::default() };
                 self.slows[place] = Slow { by: chill.slow, span: span.renewed(now, chill.slow_ticks) };
