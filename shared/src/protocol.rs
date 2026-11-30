@@ -429,15 +429,19 @@ impl Frenzy {
     /// frenzy still running (up to `FRENZY_MOST`), a first kill's otherwise; lasting from now.
     pub fn after_kill(&self, now: u32) -> Frenzy {
         use crate::config::{FRENZY_BASE, FRENZY_MOST, FRENZY_PER_KILL, FRENZY_TICKS};
-        let running = self.steady && now < self.until;
-        let strength = if running { (self.strength + FRENZY_PER_KILL).min(FRENZY_MOST) } else { FRENZY_BASE };
+        let strength = if self.building(now as TickTime) { (self.strength + FRENZY_PER_KILL).min(FRENZY_MOST) } else { FRENZY_BASE };
         Frenzy { from: now, until: now + FRENZY_TICKS, strength, steady: true }
+    }
+
+    /// Whether it's a kill frenzy still running at `tick`, one the next kill builds on.
+    pub fn building(&self, tick: TickTime) -> bool {
+        self.steady && self.left(tick) > 0.0
     }
 
     /// How many kills a kill frenzy running at `tick` is built of (0: none is).
     pub fn kills(&self, tick: TickTime) -> u32 {
         use crate::config::{FRENZY_BASE, FRENZY_PER_KILL};
-        if !self.steady || self.at(tick) == 0.0 { 0 } else { 1 + ((self.strength - FRENZY_BASE) / FRENZY_PER_KILL).round() as u32 }
+        if !self.building(tick) { 0 } else { 1 + ((self.strength - FRENZY_BASE) / FRENZY_PER_KILL).round() as u32 }
     }
 
     /// How much of its time is left at `tick`, from 1 as it starts to 0 as it ends.
