@@ -119,7 +119,6 @@ const HELLO_WITHIN: Duration = Duration::from_secs(10);
 const REQUESTS_A_SECOND: f32 = 20.0;
 const REQUESTS_AT_ONCE: f32 = 40.0;
 
-
 /// The most connections taken from one address at once (`MOST_FROM_AN_ADDRESS` unless a test sets
 /// it), and whether this machine's own address is held to it too (a test's clients all come from
 /// it).
@@ -130,8 +129,8 @@ pub struct AddressLimit {
 }
 
 /// A connection the server won't keep, and why: its client is told (`LobbyEvent::TurnedAway`),
-/// and it's closed `TOLD_FOR` after (`turn_away`). Never a guest meanwhile, and it holds none of
-/// its address's places. When it was told.
+/// and it's closed `TOLD_FOR` after it was told (`told_at`, by `turn_away`). Never a guest
+/// meanwhile, and it holds none of its address's places.
 #[derive(Component)]
 struct TurnedAway {
     why: &'static str,
@@ -144,23 +143,32 @@ struct TurnedAway {
 const TOLD_FOR: Duration = Duration::from_millis(1500);
 
 /// A connection from an address that already has as many as it may (`AddressLimit`) is turned
-/// away, told why.
+/// away, told why. One from an address that already has as many being turned away is closed at
+/// once, untold: the ones kept open to be told mustn't become a way past the limit.
 fn keep_to_a_few_an_address(
     trigger: On<Add, Connected>,
     limit: Res<AddressLimit>,
-    links: Query<(Entity, &PeerAddr), (With<ClientOf>, With<Connected>, Without<TurnedAway>)>,
+    links: Query<(Entity, &PeerAddr, Has<TurnedAway>), (With<ClientOf>, With<Connected>)>,
     mut commands: Commands,
 ) {
-    let Ok((_, addr)) = links.get(trigger.entity) else { return };
+    let Ok((_, addr, _)) = links.get(trigger.entity) else { return };
     // An IPv4 client reaching a dual-stack socket shows up as an IPv4-mapped IPv6 address.
     let ip = addr.0.ip().to_canonical();
     if ip.is_loopback() && !limit.own_too {
         return;
     }
-    let others = links.iter().filter(|(link, other)| *link != trigger.entity && other.0.ip().to_canonical() == ip).count();
-    if others >= limit.most {
+    let (mut others, mut being_turned_away) = (0, 0);
+    for (link, other, away) in &links {
+        if link != trigger.entity && other.0.ip().to_canonical() == ip {
+            if away { being_turned_away += 1 } else { others += 1 }
+        }
+    }
+    if others >= limit.most && being_turned_away >= limit.most {
+        warn!(others, being_turned_away, "too many connections from one address: this one is closed");
+        commands.entity(trigger.entity).try_insert(lightyear::connection::client::Disconnecting);
+    } else if others >= limit.most {
         warn!(others, "too many connections from one address: this one is turned away");
-        commands.entity(trigger.entity).try_insert(TurnedAway { why: "Too many players are connected from your network. Try again when one of them has left", told_at: None });
+        commands.entity(trigger.entity).try_insert(TurnedAway { why: "Too many players are connected from your network. Reload to try again once one of them has left", told_at: None });
     }
 }
 
@@ -794,14 +802,14 @@ impl Ctx<'_, '_> {
 /// `Hello`: becomes a guest, called what they were last time if that's a guest's name no one
 /// else has, or else a new one. Answered with who they are and the rooms there are.
 fn greet(
-    // (Not one being turned away: it's told why and closed, never a guest.)
-    mut links: Query<(Entity, &RemoteId, &mut MessageReceiver<Hello>), (With<ClientOf>, Without<TurnedAway>)>,
+    mut links: Query<(Entity, &RemoteId, &mut MessageReceiver<Hello>, Has<TurnedAway>), With<ClientOf>>,
     mut lobby: ResMut<Lobby>,
     mut ctx: Ctx,
 ) {
-    for (link, remote, mut receiver) in &mut links {
+    for (link, remote, mut receiver, turned_away) in &mut links {
         for Hello { guest_name: stored, rejoin } in receiver.receive() {
-            if lobby.guests.contains_key(&link) {
+            // Read and dropped from one being turned away: it's told why and closed, never a guest.
+            if turned_away || lobby.guests.contains_key(&link) {
                 continue;
             }
             // Back within the time their place in a match was held: who they were, in the room
