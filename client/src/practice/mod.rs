@@ -25,7 +25,7 @@ use lightyear::prelude::*;
 
 use crate::{FakeLatency, Me};
 use crate::arena::palette;
-use crate::render::{FoldUpright, HUD_FOLD_SIGN, HudButton, button, button_fill, clicked, corner_panel, fold_header, fold_sign, shown, turn_fold_sign, ui_text};
+use crate::render::{FoldUpright, HUD_FOLD_SIGN, HudButton, button, button_fill, clicked, corner_panel, fold_header, fold_sign, refusal_line, shown, turn_fold_sign, ui_text};
 use crate::rooms::{CurrentRoom, KeptTake, Screen, request};
 use dummies::Placing;
 use hitboxes::{ShowHitboxes, ShowHitboxes3d};
@@ -209,7 +209,10 @@ fn show_tools(mut commands: Commands, room: Res<CurrentRoom>, tools: Query<Entit
                 })
                 .id();
             let header = commands.spawn((ToolsHeader { sign, tools, open: true }, fold_header())).add_children(&[sign, label]).id();
-            commands.entity(panel).add_children(&[header, tools]);
+            // Under the tools, and there when they're folded away too: why the server refused
+            // what one of them asked for.
+            let refused = commands.spawn(refusal_line(true, 13.0)).id();
+            commands.entity(panel).add_children(&[header, tools, refused]);
         }
         (false, Some(tools)) => commands.entity(tools).despawn(),
         _ => {}

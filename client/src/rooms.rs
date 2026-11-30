@@ -204,6 +204,29 @@ fn note_map_change(time: Res<Time>, map: Res<CurrentMap>, mut changed: ResMut<Ma
 #[derive(Resource, Default, Debug)]
 pub struct Notice(pub Option<String>);
 
+/// How long a refusal is shown in the arena (seconds).
+const REFUSAL_SECONDS: f32 = 4.0;
+
+/// Why the server last refused a request of ours, and when (`Time::elapsed_secs`): for the
+/// arena, where the lobby's `Notice` isn't drawn. Shown a short while (`REFUSAL_SECONDS`), and
+/// one from before we went in isn't shown there at all.
+#[derive(Resource, Default, Debug)]
+pub struct Refusal(Option<(String, f32)>);
+
+impl Refusal {
+    /// What to show at `now`: the refusal while it's fresh, else nothing.
+    pub fn shown(&self, now: f32) -> &str {
+        match &self.0 {
+            Some((why, at)) if now - at < REFUSAL_SECONDS => why,
+            _ => "",
+        }
+    }
+}
+
+fn forget_refusal(mut refusal: ResMut<Refusal>) {
+    refusal.0 = None;
+}
+
 /// The server turned us away (`LobbyEvent::TurnedAway`), and why: shown instead of the
 /// connection's trouble, and it isn't tried again by itself (`connect_again`).
 #[derive(Resource, Default, Debug)]
@@ -231,6 +254,7 @@ impl Plugin for RoomsNetPlugin {
         app.init_state::<Screen>().add_computed_state::<Picking>();
         app.init_resource::<RoomList>().init_resource::<Leaderboards>().init_resource::<TextPrompt>().init_resource::<CurrentRoom>().init_resource::<CurrentMap>();
         app.init_resource::<Notice>().init_resource::<TurnedAway>().init_resource::<Leaving>().init_resource::<MapChangedAt>();
+        app.init_resource::<Refusal>().add_systems(OnEnter(Screen::InGame), forget_refusal);
         app.insert_resource(KeptTake::kept());
         app.insert_resource(QuickJoin(self.quick_join.clone()));
         app.insert_resource(StoredName(self.guest_name.clone()));
@@ -267,6 +291,7 @@ fn read_lobby_events(
     mut room: ResMut<CurrentRoom>,
     mut current_map: ResMut<CurrentMap>,
     (mut notice, mut kept, mut turned_away): (ResMut<Notice>, ResMut<KeptTake>, ResMut<TurnedAway>),
+    (time, mut refusal): (Res<Time>, ResMut<Refusal>),
     mut leaving: ResMut<Leaving>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
@@ -327,7 +352,10 @@ fn read_lobby_events(
                     next.set(Screen::Home);
                 }
             }
-            LobbyEvent::Refused(why) => notice.0 = Some(why),
+            LobbyEvent::Refused(why) => {
+                refusal.0 = Some((why.clone(), time.elapsed_secs()));
+                notice.0 = Some(why);
+            }
             LobbyEvent::TurnedAway(why) => {
                 warn!(why, "turned away by the server");
                 turned_away.0 = Some(why);

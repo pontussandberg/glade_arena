@@ -285,6 +285,43 @@ pub(super) fn update_status(
     }
 }
 
+/// A line for what the server last refused us (`rooms::Refusal`), in the arena: one under the
+/// status corner, and one in the practice tools' panel (`practice`), which is the one shown
+/// while practicing. It takes no room while there's nothing to say.
+#[derive(Component)]
+pub(crate) struct RefusalLine {
+    pub(crate) practice: bool,
+}
+
+/// A `RefusalLine`, at `size` pixels. It adds nothing to its panel's width: it's as wide as
+/// the panel is without it, and wraps.
+pub(crate) fn refusal_line(practice: bool, size: f32) -> impl Bundle {
+    (
+        RefusalLine { practice },
+        ui_text("", size, palette::ui::ACCENT),
+        Node { display: Display::None, width: px(0.0), min_width: percent(100.0), ..default() },
+    )
+}
+
+/// Shows a fresh refusal on the line for where we are (practice or not), and clears it once
+/// it's old.
+pub(super) fn show_refusal(
+    time: Res<Time>,
+    refusal: Res<crate::rooms::Refusal>,
+    room: Res<crate::rooms::CurrentRoom>,
+    mut lines: Query<(&RefusalLine, &mut Text, &mut Node)>,
+) {
+    let practicing = room.0.as_ref().is_some_and(|room| room.practice);
+    let why = refusal.shown(time.elapsed_secs());
+    for (line, mut text, mut node) in &mut lines {
+        let why = if line.practice == practicing { why } else { "" };
+        if text.0 != why {
+            text.0 = why.to_string();
+            node.display = if why.is_empty() { Display::None } else { Display::Flex };
+        }
+    }
+}
+
 /// A click on "Controls" folds the key hints away or out (and the browser remembers it).
 pub(super) fn fold_controls(
     header: Single<(Ref<Interaction>, &ControlsHeader)>,
