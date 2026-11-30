@@ -423,6 +423,8 @@ fn item_tip(parent: &mut EntityCommands, item: Item, level: u8, next: bool) {
 }
 
 /// Our gold and items: rebuilt when they change, or the shop opens or shuts (selling shows then).
+/// There whenever our fighter is, on a map with a shop, whether or not the merchant trades now
+/// and with nothing bought yet: our own bars stand over it (`feedback::draw_bars`).
 fn show_satchel(
     mut commands: Commands,
     room: Res<CurrentRoom>,
@@ -432,7 +434,7 @@ fn show_satchel(
     bar: Single<(Entity, &mut Node), With<SatchelBar>>,
 ) {
     let (bar, mut node) = bar.into_inner();
-    let satchel = me.single().ok().filter(|_| room.run().is_some() || room.shopping());
+    let satchel = me.single().ok().filter(|_| room.0.as_ref().is_some_and(|view| view.map.map().shop.is_some()));
     let display = if satchel.is_some() { Display::Flex } else { Display::None };
     if node.display != display {
         node.display = display;
