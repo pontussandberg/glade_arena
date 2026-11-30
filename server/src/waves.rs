@@ -340,6 +340,8 @@ fn scatter_chests(commands: &mut Commands, room: InRoom, map: &Map, party_at: &[
 }
 
 type Party<'w, 's> = Query<'w, 's, (&'static ControlledBy, &'static InRoom, &'static Pos, &'static mut Health, &'static MaxHealth, Option<&'static mut Dead>), With<Satchel>>;
+/// What each player's fighter fights as, by its player's link.
+type Fielded<'w, 's> = Query<'w, 's, (&'static ControlledBy, &'static ClassId), With<Satchel>>;
 
 /// Runs each room's run: the shop's countdown, the wave's spawning, a wave cleared, the run lost.
 /// Its members are sent the run again whenever what they see of it changed.
@@ -348,6 +350,7 @@ pub(super) fn run_waves(
     timeline: Res<LocalTimeline>,
     mut lobby: ResMut<Lobby>,
     mut party: Party,
+    fielded: Fielded,
     mobs: Query<&InRoom, (With<Mob>, Without<Dead>)>,
 ) {
     let now = timeline.tick().0;
@@ -357,13 +360,13 @@ pub(super) fn run_waves(
     }
     for (key, room) in lobby.runs() {
         let alive = alive.get(&key).copied().unwrap_or(0);
-        step_run(&mut commands, &mut lobby, &mut party, now, room, alive);
+        step_run(&mut commands, &mut lobby, &mut party, &fielded, now, room, alive);
         lobby.refresh_run(key, now);
     }
 }
 
 /// One tick of `room`'s run (`run_waves`), `alive` monsters about.
-fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: u32, room: InRoom, alive: u32) {
+fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, fielded: &Fielded, now: u32, room: InRoom, alive: u32) {
     let key = room.key;
     let map = lobby.map(&room);
     let members = lobby.party(key);
@@ -407,7 +410,7 @@ fn step_run(commands: &mut Commands, lobby: &mut Lobby, party: &mut Party, now: 
                 lobby.close_run();
             }
             // Who's fighting it, for the leaderboards.
-            let roster = lobby.roster(key);
+            let roster = lobby.roster(key, |link| fielded.iter().find(|(c, _)| c.owner == link).map(|(_, class)| *class));
             if let Some(run) = lobby.run_mut(key) {
                 run.party = roster;
             }

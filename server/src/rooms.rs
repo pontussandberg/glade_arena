@@ -1246,15 +1246,16 @@ fn mode_team(mode: Mode, n: usize) -> u8 {
     }
 }
 
-/// Whether `link` may trade now: in a run, their fighter on its feet by the shopkeeper. What it
-/// fights as.
+/// Whether `link` may trade now: in a run, in the arena, their fighter on its feet by the
+/// shopkeeper. What it fights as.
 fn near_the_shop(lobby: &Lobby, ctx: &Ctx, link: Entity, key: RoomKey) -> Result<ClassId, &'static str> {
     let room = &lobby.rooms[&key];
     if !room.practice && !(room.started && if room.mode.pve() { room.live_run().is_some() } else { room.hunting() }) {
         return Err("The shop is open while a match is on");
     }
     let shop = room.map.map().shop.ok_or("There's no shop here")?;
-    let (pos, class) = ctx.fighter_of(lobby.fighter(link)).ok_or("You're not in the arena")?;
+    // Not from the lobby, with their fighter left standing by the merchant.
+    let (pos, class) = ctx.fighter_of(lobby.fighter(link)).filter(|_| lobby.playing(link)).ok_or("You're not in the arena")?;
     if ctx.fallen(lobby.fighter(link)) {
         return Err("You can't trade while you're out of the fight");
     }
@@ -1519,10 +1520,17 @@ fn send_updates(mut lobby: ResMut<Lobby>, mut list_sent_at: Local<Option<Duratio
 }
 
 impl Lobby {
-    /// Who in room `key` is fighting: their guest ids, names and classes.
-    pub(crate) fn roster(&self, key: RoomKey) -> Vec<(u32, String, ClassId)> {
+    /// Who in room `key` is fighting: their guest ids, names and classes. One with a fighter in
+    /// the field counts as what that fighter is (`fielded`, by link), not a class picked since;
+    /// so does one out in the lobby with their fighter left standing, which fights the wave all
+    /// the same.
+    pub(crate) fn roster(&self, key: RoomKey, fielded: impl Fn(Entity) -> Option<ClassId>) -> Vec<(u32, String, ClassId)> {
         let Some(room) = self.rooms.get(&key) else { return Vec::new() };
-        room.members.iter().filter_map(|link| self.guests.get(link)).filter(|g| g.playing).filter_map(|g| Some((g.id, g.name.clone(), g.class?))).collect()
+        room.members
+            .iter()
+            .filter_map(|link| Some((*link, self.guests.get(link)?)))
+            .filter_map(|(link, g)| Some((g.id, g.name.clone(), fielded(link).or(g.class.filter(|_| g.playing))?)))
+            .collect()
     }
 
     /// A run went onto the leaderboards (`Room::score_run`): everyone sees them again, and each
