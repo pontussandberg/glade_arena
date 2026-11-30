@@ -60,6 +60,8 @@ fn bar_size(class: ClassId, elite: bool) -> Vec2 {
 const BAR_HEIGHT: f32 = 2.3;
 /// The cast bar hangs right under the health bar, as wide and a bit thinner.
 const CAST_BAR_HEIGHT: f32 = 6.0;
+/// Our own stamina hangs between the two, as wide and thinner still.
+const STAMINA_BAR_HEIGHT: f32 = 5.0;
 /// A mark across the health bar every this much health, for scale.
 const HP_PER_TICK: i32 = 25;
 /// About the most marks a bar has, and how close together (pixels) they may be.
@@ -286,6 +288,8 @@ struct Bar {
     per_tick: i32,
     max_hp: i32,
     cast: Option<f32>,
+    /// How full our stamina is: ours alone has the bar.
+    stamina: Option<f32>,
 }
 
 /// Every fighter's bars drawn over it, the nearest over the rest, just over `WorldUi` (so under
@@ -301,7 +305,18 @@ fn draw_bars(
     map: Option<Res<crate::rooms::CurrentMap>>,
     camera: Single<(&Camera, &GlobalTransform), With<crate::camera::CameraRig>>,
     world_ui: Single<(Entity, &InheritedVisibility), With<WorldUi>>,
-    mut fighters: Query<(Entity, &Transform, &ClassId, Option<&Health>, Option<&CritAt>, &AttackState, Has<Me>, (Option<&MaxHealth>, Has<Elite>, Option<&Relation>), (&mut HealthTrail, &mut BarSight))>,
+    mut fighters: Query<(
+        Entity,
+        &Transform,
+        &ClassId,
+        Option<&Health>,
+        Option<&CritAt>,
+        &AttackState,
+        Has<Me>,
+        (Option<&MaxHealth>, Has<Elite>, Option<&Relation>),
+        (&mut HealthTrail, &mut BarSight),
+        (Option<&arena_shared::protocol::Stamina>, Option<&crate::render::PredictedWalk>),
+    )>,
     mut rects: ResMut<Rects>,
     mut shown: Local<Vec<(f32, Bar)>>,
 ) {
@@ -311,7 +326,7 @@ fn draw_bars(
     let now = time.elapsed_secs();
     let eye = camera_transform.translation();
     shown.clear();
-    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut sight)) in &mut fighters {
+    for (fighter, body, class, health, crit_at, attack, is_me, (max, elite, relation), (mut trail, mut sight), (stamina, predicted)) in &mut fighters {
         let max_hp = max.map_or(class.def().max_hp, |m| m.0);
         let health_fraction = health.map_or(1.0, |h| h.0 as f32 / max_hp as f32);
         update_trail(&mut trail, health_fraction, crit_at.map(|c| c.0), now, time.delta_secs());
@@ -344,6 +359,8 @@ fn draw_bars(
             per_tick: tick_every(max_hp, size.x),
             max_hp,
             cast,
+            // As our fighter is predicted to have it, like the bar in the corner frame.
+            stamina: is_me.then(|| predicted.map(|predicted| predicted.stamina).or(stamina.map(|stamina| stamina.left))).flatten(),
         };
         shown.push((eye.distance(over), bar));
     }
@@ -355,12 +372,16 @@ fn draw_bars(
     }
 }
 
+/// The stamina bar's fill: green, so it's neither the health's color nor the cast bar's pale gold.
+const STAMINA_INK: Color = Color::srgb(0.36, 0.78, 0.42);
+
 /// The colors every bar is drawn in, made linear once for all of them.
 struct BarInks {
     border: LinearRgba,
     inside: LinearRgba,
     mark: LinearRgba,
     cast: LinearRgba,
+    stamina: LinearRgba,
 }
 
 impl BarInks {
@@ -370,6 +391,7 @@ impl BarInks {
             inside: palette::ui::PANEL.with_alpha(0.8).into(),
             mark: palette::ui::PANEL.with_alpha(0.85).into(),
             cast: palette::SUN.into(),
+            stamina: STAMINA_INK.into(),
         }
     }
 }
@@ -404,9 +426,17 @@ fn draw_bar(rects: &mut Rects, bar: &Bar, inks: &BarInks, scale: f32) {
         let x = 1.0 + (width * hp as f32 / bar.max_hp as f32).round();
         rect(Vec2::new(x, 1.0), Vec2::new(x + 1.0, 1.0 + inside.y), inks.mark);
     }
-    // Hanging right under it, as wide; pale, so it never reads as a (colored) health bar.
+    // Our stamina right under it, as wide: always there, so what's left is seen at a glance.
+    let mut under = bar.size.y;
+    if let Some(stamina) = bar.stamina {
+        let top = Vec2::new(0.0, under);
+        frame(&mut rect, top, top + Vec2::new(bar.size.x, STAMINA_BAR_HEIGHT));
+        rect(top + 1.0, top + Vec2::new(1.0 + (bar.size.x - 2.0) * stamina.clamp(0.0, 1.0), STAMINA_BAR_HEIGHT - 1.0), inks.stamina);
+        under += STAMINA_BAR_HEIGHT - 1.0;
+    }
+    // Hanging right under that, as wide; pale, so it never reads as a (colored) health bar.
     if let Some(cast) = bar.cast {
-        let top = Vec2::new(0.0, bar.size.y);
+        let top = Vec2::new(0.0, under);
         frame(&mut rect, top, top + Vec2::new(bar.size.x, CAST_BAR_HEIGHT));
         rect(top + 1.0, top + Vec2::new(1.0 + (bar.size.x - 2.0) * cast.clamp(0.0, 1.0), CAST_BAR_HEIGHT - 1.0), inks.cast);
     }
