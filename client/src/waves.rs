@@ -436,11 +436,13 @@ fn show_satchel(
     let (bar, mut node) = bar.into_inner();
     let satchel = me.single().ok().filter(|_| room.0.as_ref().is_some_and(|view| view.map.map().shop.is_some()));
     let display = if satchel.is_some() { Display::Flex } else { Display::None };
-    if node.display != display {
+    // Filled as it comes into view too: our fighter can be ours a frame after its satchel came.
+    let appeared = node.display != display;
+    if appeared {
         node.display = display;
     }
     let Some(satchel) = satchel else { return };
-    if !satchel.is_changed() && !open.is_changed() {
+    if !appeared && !satchel.is_changed() && !open.is_changed() {
         return;
     }
     commands.entity(bar).despawn_children();
