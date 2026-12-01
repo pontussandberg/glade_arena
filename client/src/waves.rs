@@ -430,19 +430,20 @@ fn show_satchel(
     room: Res<CurrentRoom>,
     open: Res<OpenFrame>,
     icons: Res<ItemIcons>,
-    me: Query<Ref<Satchel>, With<Me>>,
+    me: Query<(Ref<Satchel>, Ref<Me>)>,
     bar: Single<(Entity, &mut Node), With<SatchelBar>>,
 ) {
     let (bar, mut node) = bar.into_inner();
     let satchel = me.single().ok().filter(|_| room.0.as_ref().is_some_and(|view| view.map.map().shop.is_some()));
     let display = if satchel.is_some() { Display::Flex } else { Display::None };
-    // Filled as it comes into view too: our fighter can be ours a frame after its satchel came.
+    // Filled as it comes into view too, and as a fighter becomes ours: it can be ours a frame
+    // after its satchel came, with the last one's bar still in view.
     let appeared = node.display != display;
     if appeared {
         node.display = display;
     }
-    let Some(satchel) = satchel else { return };
-    if !appeared && !satchel.is_changed() && !open.is_changed() {
+    let Some((satchel, ours)) = satchel else { return };
+    if !appeared && !ours.is_added() && !satchel.is_changed() && !open.is_changed() {
         return;
     }
     commands.entity(bar).despawn_children();

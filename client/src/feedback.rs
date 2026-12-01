@@ -845,13 +845,14 @@ fn spawn_damage_numbers(
 /// What we just took (`BarHits`) as a number in our own health bar, over the trail of the
 /// health it tells of (`bar_number_left`): in our enemies' red, a crit's bigger, flame-gold and
 /// ending in "!", on a dark plate (drawn over our bar, `draw_bars`' rectangles, and under the
-/// text). Fading out once the trail lets go, and gone with our bar while we're down. The
-/// text is only written when what it says changes; where it is and how solid are its
-/// `UiTransform` and color, which don't make Bevy lay out the UI again.
+/// text). Fading out once the trail lets go, and gone with our bar while we're down, for good:
+/// it isn't back on the bar we get up with. The text is only written when what it says
+/// changes; where it is and how solid are its `UiTransform` and color, which don't make Bevy
+/// lay out the UI again.
 #[allow(clippy::type_complexity)]
 fn show_bar_hits(
     time: Res<Time>,
-    hits: Res<BarHits>,
+    mut hits: ResMut<BarHits>,
     camera: Single<&Camera, With<crate::camera::CameraRig>>,
     world_ui: Single<Entity, With<WorldUi>>,
     mut rects: ResMut<Rects>,
@@ -859,8 +860,14 @@ fn show_bar_hits(
     number: Single<(&mut Text, &mut TextFont, &mut TextColor, &ComputedNode, &mut UiTransform, &mut Visibility), With<BarHitNumber>>,
 ) {
     let (mut text, mut font, mut color, computed, mut transform, mut visibility) = number.into_inner();
+    // What a fighter of ours took before it went down, or before it was ours, isn't told of
+    // on the next one's bar.
+    let up = me.single().ok().filter(|(health, ..)| health.alive());
+    if up.is_none() && hits.amount != 0 {
+        *hits = BarHits::default();
+    }
     let alpha = hits.alpha(time.elapsed_secs());
-    let ours = me.single().ok().filter(|(health, ..)| health.alive() && alpha > 0.0).zip(camera.logical_viewport_size());
+    let ours = up.filter(|_| alpha > 0.0).zip(camera.logical_viewport_size());
     let Some(((health, max, class), view)) = ours else {
         visibility.set_if_neq(Visibility::Hidden);
         return;
@@ -900,10 +907,11 @@ fn show_bar_hits(
 
 /// Damage numbers follow their fighter's health bar (where `draw_bars` hangs it, `BarAt`: over
 /// the top of its figure at its size, steady through a walk), thrown up off it a little to one
-/// side, slowing and falling back as they fade out; a crit pops in big and settles. Ours go up
-/// off our own bar, on the screen (`hud_bar_middle`), clear of the stamina bar along its top. Where it is, the
-/// throw, the size and the pop are its `UiTransform`, which doesn't make Bevy lay out the UI
-/// again, and only what changed is written.
+/// side, slowing and falling back as they fade out; a crit pops in big and settles. Our own (a
+/// heal's: what we take is in our bar, `show_bar_hits`) go up off our own bar, on the screen
+/// (`hud_bar_middle`), clear of the stamina bar along its top. Where it is, the throw, the size
+/// and the pop are its `UiTransform`, which doesn't make Bevy lay out the UI again, and only
+/// what changed is written.
 fn float_damage_numbers(
     mut commands: Commands,
     time: Res<Time>,
