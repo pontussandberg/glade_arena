@@ -41,7 +41,7 @@ impl Plugin for FeedbackPlugin {
                 hide_the_dead,
                 spawn_damage_numbers,
                 float_damage_numbers.in_set(CameraPlaced).after(draw_bars).run_if(in_state(Screen::InGame)),
-                show_bar_hits.after(spawn_damage_numbers).run_if(in_state(Screen::InGame)),
+                show_bar_hits.after(spawn_damage_numbers).after(draw_bars).run_if(in_state(Screen::InGame)),
             ),
         );
     }
@@ -97,12 +97,14 @@ const CRIT_BAR_POP_SECONDS: f32 = 0.15;
 /// pixels (plain, and a crit's), how far it keeps from the fill's end and from the bar's own
 /// (pixels), and how long it takes to fade out once the trail under it lets go. A crit on us
 /// flashes our bar's frame flame-gold for `CRIT_FLASH_SECONDS`, a rim that much wider (pixels)
-/// flashing around it.
+/// flashing around it; its number stands on a dark plate that much wider than it (pixels), to
+/// read over its own flame-gold trail.
 const BAR_NUMBER_SIZE: (f32, f32) = (20.0, 27.0);
 const BAR_NUMBER_GAP: f32 = 5.0;
 const BAR_NUMBER_FADE: f32 = 0.45;
 const CRIT_FLASH_SECONDS: f32 = 0.4;
 const CRIT_FLASH_RIM: f32 = 2.0;
+const CRIT_NUMBER_PLATE: f32 = 4.0;
 /// Damage under this doesn't flinch the body (`rig::HitSquash`) or spark: a damage-over-time
 /// pulse counts, but only a real blow rocks the figure.
 const SQUASH_DAMAGE: i32 = 4;
@@ -594,8 +596,12 @@ fn draw_bar(rects: &mut Rects, bar: &Bar, inks: &BarInks, scale: f32) {
     // A crit's flash: a rim around the bars, stamina's and all, fading, and their frames in its
     // color, going back to their own.
     let border = if bar.flash > 0.0 {
-        let top = bar.stamina.as_ref().map_or(0.0, |stamina| 1.0 - stamina.height);
-        rect(Vec2::new(0.0, top) - CRIT_FLASH_RIM, bar.size + CRIT_FLASH_RIM, inks.crit.with_alpha(bar.flash));
+        let (from, to) = (Vec2::new(0.0, bar.stamina.as_ref().map_or(0.0, |stamina| 1.0 - stamina.height)), bar.size);
+        let (out, rim) = (Vec2::splat(CRIT_FLASH_RIM), inks.crit.with_alpha(bar.flash));
+        rect(from - out, Vec2::new(to.x + out.x, from.y), rim);
+        rect(Vec2::new(from.x - out.x, to.y), to + out, rim);
+        rect(Vec2::new(from.x - out.x, from.y), Vec2::new(from.x, to.y), rim);
+        rect(Vec2::new(to.x, from.y), Vec2::new(to.x + out.x, to.y), rim);
         inks.border.mix(&inks.crit, bar.flash)
     } else {
         inks.border
@@ -838,7 +844,8 @@ fn spawn_damage_numbers(
 
 /// What we just took (`BarHits`) as a number in our own health bar, over the trail of the
 /// health it tells of (`bar_number_left`): in our enemies' red, a crit's bigger, flame-gold and
-/// ending in "!". Fading out once the trail lets go, and gone with our bar while we're down. The
+/// ending in "!", on a dark plate (drawn over our bar, `draw_bars`' rectangles, and under the
+/// text). Fading out once the trail lets go, and gone with our bar while we're down. The
 /// text is only written when what it says changes; where it is and how solid are its
 /// `UiTransform` and color, which don't make Bevy lay out the UI again.
 #[allow(clippy::type_complexity)]
@@ -846,21 +853,30 @@ fn show_bar_hits(
     time: Res<Time>,
     hits: Res<BarHits>,
     camera: Single<&Camera, With<crate::camera::CameraRig>>,
+    world_ui: Single<Entity, With<WorldUi>>,
+    mut rects: ResMut<Rects>,
     me: Query<(&Health, Option<&MaxHealth>, &ClassId), With<Me>>,
     number: Single<(&mut Text, &mut TextFont, &mut TextColor, &ComputedNode, &mut UiTransform, &mut Visibility), With<BarHitNumber>>,
 ) {
     let (mut text, mut font, mut color, computed, mut transform, mut visibility) = number.into_inner();
     let alpha = hits.alpha(time.elapsed_secs());
     let ours = me.single().ok().filter(|(health, ..)| health.alive() && alpha > 0.0).zip(camera.logical_viewport_size());
-    visibility.set_if_neq(shown(ours.is_some()));
-    let Some(((health, max, class), view)) = ours else { return };
+    let Some(((health, max, class), view)) = ours else {
+        visibility.set_if_neq(Visibility::Hidden);
+        return;
+    };
     let says = if hits.crit { format!("-{}!", hits.amount) } else { format!("-{}", hits.amount) };
-    if text.0 != says {
-        text.0 = says;
-    }
     let size = FontSize::Px(if hits.crit { BAR_NUMBER_SIZE.1 } else { BAR_NUMBER_SIZE.0 });
-    if font.font_size != size {
+    // Said anew, it's laid out after this, and placed by its new size from the next frame: out
+    // of sight till then, or it would show a frame where the old text's size put it.
+    let anew = text.0 != says || font.font_size != size;
+    if anew {
+        text.0 = says;
         font.font_size = size;
+    }
+    visibility.set_if_neq(shown(!anew));
+    if anew {
+        return;
     }
     let ink = if hits.crit { palette::TORCH_FLAME } else { palette::ENEMY }.with_alpha(alpha);
     if color.0 != ink {
@@ -871,7 +887,15 @@ fn show_bar_hits(
     let fraction = health.0 as f32 / max.map_or(class.def().max_hp, |max| max.0) as f32;
     let middle = hud_bar_middle(view);
     let left = middle.x - inside.x / 2.0 + bar_number_left(fraction, size.x, inside.x);
-    transform.set_if_neq(UiTransform { translation: Val2::px(left.round(), (middle.y - size.y / 2.0).round()), ..default() });
+    let at = Vec2::new(left.round(), (middle.y - size.y / 2.0).round());
+    transform.set_if_neq(UiTransform { translation: Val2::px(at.x, at.y), ..default() });
+    if hits.crit {
+        let scale = camera.target_scaling_factor().unwrap_or(1.0);
+        let from = Vec2::new(at.x - CRIT_NUMBER_PLATE, middle.y - inside.y / 2.0 + 2.0) * scale;
+        let to = Vec2::new(at.x + size.x + CRIT_NUMBER_PLATE, middle.y + inside.y / 2.0 - 2.0) * scale;
+        rects.over(*world_ui);
+        rects.round((from.x, from.y), (to.x, to.y), 3.0 * scale, palette::ui::PANEL.with_alpha(0.85 * alpha));
+    }
 }
 
 /// Damage numbers follow their fighter's health bar (where `draw_bars` hangs it, `BarAt`: over
