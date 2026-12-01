@@ -343,8 +343,8 @@ In the arena the camera is third person, behind you over your right shoulder: a 
 captures the mouse, which then turns it (Esc opens the menu, freeing it, and closing the menu
 takes it back; a right click while Tab is held frees it to point with, and a click takes it back;
 until then, dragging with the right button or the arrow keys turn it). WASD walks relative to
-it, holding left click attacks onto the
-crosshair, the number keys use your abilities, Space jumps, the wheel (or + / -) zooms, down to
+it, holding Shift sprints while your stamina lasts (the thin yellow bar along the top of your health bar, low on the screen), Q and E roll to its left and right for a share of that bar, holding left click attacks onto the
+crosshair, the number keys use your abilities, Space jumps (held, it jumps again as you land, and a jump right as you land or come out of a roll keeps most of the speed you had over a walk), the wheel (or + / -) zooms, down to
 arm's length, holding Tab shows the scoreboard, M opens the full map, F interacts (the merchant's
 shop) and readies up between waves, and F1 moves the camera on to the next fighter,
 to watch them play (and after the last, back to you). V puts it in first person, at your

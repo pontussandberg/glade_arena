@@ -34,6 +34,8 @@ impl Plugin for ActionBarPlugin {
 const ICON: f32 = 64.0;
 const ICON_GAP: f32 = 10.0;
 const BOTTOM: f32 = 18.0;
+/// How far above the bottom of the screen the icons' bottoms are (`icon_frame`).
+const ICONS_BOTTOM: f32 = BOTTOM + 14.0;
 /// The passive's icon size, and its gap from the first ability's.
 const PASSIVE: f32 = 46.0;
 const PASSIVE_GAP: f32 = 10.0;
@@ -294,7 +296,7 @@ fn icon_frame(tip: Entity, size: f32, from_center: f32, border: Color) -> impl B
         hover_shows(tip),
         Node {
             position_type: PositionType::Absolute,
-            bottom: px(BOTTOM + 14.0),
+            bottom: px(ICONS_BOTTOM),
             left: percent(50.0),
             margin: UiRect::left(px(from_center)),
             width: px(size),

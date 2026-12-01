@@ -249,3 +249,85 @@ fn key_walking_moves_on_the_server_and_stops_on_release() {
     let shown = client_view(&mut p.client, CLIENT).unwrap().0;
     assert!(shown.distance(p.server_pos()) < 0.05, "client shows {shown}, server has {}", p.server_pos());
 }
+
+/// Shift held, walking with the keys: the server sprints us, covering more ground than a walk
+/// does in the same time and spending our stamina; with the bar run empty we're back to a walk,
+/// Shift held or not.
+#[test]
+fn sprinting_covers_more_ground_than_walking_until_the_bar_is_empty() {
+    use arena_shared::config::SPRINT_SPEED;
+    let mut p = Pair::new(5920);
+    p.until(Duration::from_secs(5), "our player is spawned", |p| client_view(&mut p.client, CLIENT).is_some_and(|v| v.2));
+    let start = p.server_pos();
+    let way = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].into_iter().find(|&way| map().line_walkable(start, start + way * 16.0)).expect("open ground");
+    let top = class_id(CLASS).def().move_speed * map().speed_factor_at(start);
+    let speed = |p: &mut Pair| player::<Motion>(&mut p.server, CLIENT).map_or(0.0, |m| m.along.length());
+    let stamina = |p: &mut Pair| player::<Stamina>(&mut p.server, CLIENT).expect("our fighter's stamina");
+    // How far the server takes us in half a second, once up to speed.
+    let covered = |p: &mut Pair| {
+        p.run(Duration::from_millis(500), SMOOTH);
+        let from = p.server_pos();
+        p.run(Duration::from_millis(500), SMOOTH);
+        from.distance(p.server_pos())
+    };
+    p.input(PlayerInput { walk: way, ..default() });
+    let walked = covered(&mut p);
+    assert_eq!(stamina(&mut p).left, 1.0, "walking spent stamina");
+    // Back the way we came, sprinting.
+    p.input(PlayerInput { walk: -way, sprint: true, ..default() });
+    let sprinted = covered(&mut p);
+    println!("covered {walked:.2} m walking, {sprinted:.2} m sprinting, in half a second each");
+    assert!(sprinted > walked * (1.0 + (SPRINT_SPEED - 1.0) * 0.7), "sprinting covered {sprinted} m, walking {walked} m");
+    assert!((speed(&mut p) - top * SPRINT_SPEED).abs() < top * 0.05, "sprinting at {} of {} m/s", speed(&mut p), top * SPRINT_SPEED);
+    assert!(stamina(&mut p).left < 0.9 && stamina(&mut p).sprinting, "sprinting spent no stamina: {:?}", stamina(&mut p));
+    // To and fro over the open stretch till the bar is empty.
+    p.until(Duration::from_secs(8), "the bar runs empty", |p| {
+        let along = (p.server_pos() - start).dot(way);
+        if along < 2.0 {
+            edit_input(&mut p.client, |i| i.walk = way);
+        } else if along > 8.0 {
+            edit_input(&mut p.client, |i| i.walk = -way);
+        }
+        stamina(p).left == 0.0
+    });
+    // Shift still held: a walk, once the ground has slowed us to one, whichever way has room.
+    let along = (p.server_pos() - start).dot(way);
+    edit_input(&mut p.client, |i| i.walk = if along < 5.0 { way } else { -way });
+    p.run(Duration::from_millis(400), SMOOTH);
+    assert!(!stamina(&mut p).sprinting, "sprinting on an empty bar");
+    assert!((speed(&mut p) - top).abs() < top * 0.05, "going {} of {top} m/s with the bar empty", speed(&mut p));
+}
+
+/// A roll's key, as the client sends it (to the left of where we aim): the server throws us
+/// the roll's length that way and a short slide on (the moment its burst is ours to hop with,
+/// then the ground's to slow), not along the aim, for a roll's worth of our stamina.
+#[test]
+fn a_roll_throws_us_its_length_to_the_left_and_spends_stamina() {
+    use arena_shared::config::{HOP_WINDOW_TICKS, ROLL_COST, ROLL_SPEED, ROLL_TICKS, TICK_DT};
+    let mut p = Pair::new(5921);
+    p.until(Duration::from_secs(5), "our player is spawned", |p| client_view(&mut p.client, CLIENT).is_some_and(|v| v.2));
+    let start = p.server_pos();
+    let left = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].into_iter().find(|&way| map().line_walkable(start, start + way * 8.0)).expect("open ground");
+    // Aiming so that way is our left.
+    let aim = Vec2::new(left.y, -left.x);
+    assert!(Vec2::new(-aim.y, aim.x).abs_diff_eq(left, 1e-6));
+    let burst = class_id(CLASS).def().move_speed * map().speed_factor_at(start) * ROLL_SPEED;
+    let length = burst * ROLL_TICKS as f32 * TICK_DT;
+    let carried = burst * HOP_WINDOW_TICKS as f32 * TICK_DT;
+    p.input(PlayerInput { aim, roll: left, ..default() });
+    p.until(Duration::from_secs(1), "the roll starts", |p| player::<Rolling>(&mut p.server, CLIENT).is_some_and(|rolling| rolling.0.is_some()));
+    let stamina = player::<Stamina>(&mut p.server, CLIENT).expect("our fighter's stamina");
+    assert!((stamina.left - (1.0 - ROLL_COST)).abs() < 1e-4, "{} of the bar left after a roll", stamina.left);
+    // The roll, and the short slide it leaves us in.
+    p.run(Duration::from_secs(1), SMOOTH);
+    let moved = p.server_pos() - start;
+    println!("rolled {moved} from {start}: {:.2} m to the left, the roll {length:.2} m long and {carried:.2} m carried on", moved.dot(left));
+    assert!(moved.dot(left) >= length + carried - 0.01 && moved.dot(left) < (length + carried) * 1.15, "rolled {} m to the left, the roll {length} m long and {carried} m carried on", moved.dot(left));
+    assert!(moved.dot(aim).abs() < 0.05, "rolled {} m along the aim", moved.dot(aim));
+    // The one press was the one roll.
+    let rolled = player::<Rolling>(&mut p.server, CLIENT).and_then(|rolling| rolling.0).map(|roll| roll.started_at);
+    p.run(Duration::from_secs(1), SMOOTH);
+    assert_eq!(player::<Rolling>(&mut p.server, CLIENT).and_then(|rolling| rolling.0).map(|roll| roll.started_at), rolled, "rolled again");
+    let shown = client_view(&mut p.client, CLIENT).unwrap().0;
+    assert!(shown.distance(p.server_pos()) < 0.05, "client shows {shown}, server has {}", p.server_pos());
+}

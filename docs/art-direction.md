@@ -119,7 +119,7 @@ exception to "no autumn oranges" below, kept dull enough that Enemy red still st
 | Iron | `#5E666E` | Spear shafts |
 | Wisp | `#B8FFD6` | The revenant's light: its sword's fuller, its smouldering hems and motes |
 | Soul | `#F2FAFF` | Every fighter's cold-white eyes; the javelinist's glowing hem and motes |
-| **You** | `#4C9EE0` | Your health bar and minimap dot; your destination marker |
+| **You** | `#4C9EE0` | Your minimap dot; your destination marker (your own health bar, on the screen, is green, and your stamina along its top yellow) |
 | **Enemy** | `#D9453B` | Every other fighter's health bar and minimap dot |
 | **Ally** | `#5CC46A` | Teammates' |
 | **Monster** | `#F0B42A` | Monsters' health bars and minimap dots, amber |

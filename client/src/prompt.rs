@@ -54,9 +54,13 @@ fn show_prompt(
     mut typing: ResMut<Typing>,
     up: Query<Entity, With<PromptBox>>,
     mut text: Query<&mut Text, With<PromptText>>,
+    mut was_open: Local<bool>,
 ) {
     let open = prompt.open(screen.get());
-    if prompt.is_changed() || !open {
+    // Built for a new question, and for one asked while we were in the arena as we come out of
+    // it: asked there, it's no longer new by the time there's somewhere to show it.
+    let opened = open && !std::mem::replace(&mut *was_open, open);
+    if prompt.is_changed() || opened || !open {
         let was_up = !up.is_empty();
         for entity in &up {
             commands.entity(entity).despawn();

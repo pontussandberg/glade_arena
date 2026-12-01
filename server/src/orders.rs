@@ -7,8 +7,8 @@ use arena_shared::sim;
 
 use crate::rooms::{InRoom, Lobby};
 
-/// Server-only: walks, attack clicks, Space and the attack button's holds ordered for ticks still
-/// to come (`PlayerCommand::Walk`'s, `Attack`'s, `Jump`'s and `Draw`'s tick), in the order they
+/// Server-only: walks, attack clicks, rolls, Space, Shift and the attack button's holds ordered for ticks
+/// still to come (`PlayerCommand::Walk`'s, `Attack`'s, `Roll`'s, `Jump`'s, `Sprint`'s and `Draw`'s tick), in the order they
 /// were sent, each with the tick it arrived on; and the arrival tick of the walk being stepped
 /// now (told back in `Walking`).
 #[derive(Component, Default)]
@@ -26,11 +26,12 @@ const MOST_PENDING: usize = 4 * MOST_LEAD_TICKS as usize;
 
 impl WalkOrders {
     /// Takes `command`, ordered for `tick`, arriving at `now`: at once if its tick has come,
-    /// else kept for it. A walk, Space or the attack button's hold stands from its tick on until
+    /// else kept for it. A walk, Space, Shift or the attack button's hold stands from its tick on until
     /// one sent after it (as the client's prediction has it: `SentWalks`), so one of its kind
-    /// kept for a later tick than this one's is never taken; each attack click is its own.
+    /// kept for a later tick than this one's is never taken; each attack click is its own, and
+    /// each roll's press.
     fn order(&mut self, input: &mut PlayerInput, command: PlayerCommand, tick: u32, now: u32) {
-        if !matches!(command, PlayerCommand::Attack(..)) {
+        if !matches!(command, PlayerCommand::Attack(..) | PlayerCommand::Roll(..)) {
             let kind = std::mem::discriminant(&command);
             self.pending.retain(|(t, kept, _)| *t <= tick || std::mem::discriminant(kept) != kind);
         }
@@ -73,24 +74,32 @@ pub(super) fn apply_commands(
                 continue;
             }
             match command {
-                // A walk (or an attack click, Space, or the attack button's hold) for a tick to
-                // come waits for it (`take_due_orders`).
-                PlayerCommand::Walk(_, tick) | PlayerCommand::Attack(_, tick) | PlayerCommand::Jump(_, tick) | PlayerCommand::Draw(_, tick) => orders.order(&mut input, command, tick, now),
+                // A walk (or an attack click, a roll, Space, Shift, or the attack button's hold)
+                // for a tick to come waits for it (`take_due_orders`).
+                PlayerCommand::Walk(_, tick)
+                | PlayerCommand::Attack(_, tick)
+                | PlayerCommand::Jump(_, tick)
+                | PlayerCommand::Draw(_, tick)
+                | PlayerCommand::Sprint(_, tick)
+                | PlayerCommand::Roll(_, tick) => {
+                    orders.order(&mut input, command, tick, now)
+                }
                 _ => command.apply(&mut input),
             }
         }
     }
 }
 
-/// After a tick: an attack click, Space and the abilities' keys pressed have been seen, used or
-/// not (one before the last attack is done, or while an ability cools down, is dropped, not kept
+/// After a tick: an attack click, Space, a roll's key and the abilities' keys pressed have been
+/// seen, used or not (one before the last attack is done, or while an ability cools down, is dropped, not kept
 /// for later). Every fighter's, in play or not: a key pressed while dead doesn't go off on
 /// respawn (Space held still jumps: `PlayerInput::jumping`).
 pub(super) fn use_up_clicks(mut players: Query<&mut PlayerInput>) {
     for mut input in &mut players {
-        if input.fire || input.jump || input.casts().next().is_some() {
+        if input.fire || input.jump || input.roll != Vec2::ZERO || input.casts().next().is_some() {
             input.fire = false;
             input.jump = false;
+            input.roll = Vec2::ZERO;
             input.casts = default();
         }
     }
@@ -138,34 +147,42 @@ pub(super) fn take_due_orders(timeline: Res<LocalTimeline>, mut players: Query<(
     }
 }
 
-/// Walking (or dashing), with momentum, and jumping and falling (`sim::move_player_boosted`).
+/// Walking (or dashing, or rolling), with momentum, and jumping and falling (`sim::move_player_boosted`).
 /// Arriving forgets the destination, so nothing lingers. A frenzy speeds up
 /// walking, like a rift, and a shot winding up slows it (`sim::winding_speed`). A player's
 /// fighter (`ControlledBy`: not a monster or a dummy) isn't rooted by its windup: the sim is
-/// shown no swing.
+/// shown no swing. It doesn't sprint through one either (`sim::walked_input`), and its stamina
+/// is stepped with its walk.
 pub(super) fn move_players(
     timeline: Res<LocalTimeline>,
     lobby: Res<Lobby>,
     rifts: Res<Rifts>,
-    mut players: Query<(&PlayerId, &mut Pos, &ClassId, &mut PlayerInput, (&AttackState, Has<ControlledBy>, Has<crate::replays::Replay>), &mut Dashing, &Chilled, &Hasted, &InRoom, &Frenzy, Option<&Sluggish>, (&mut Walking, &WalkOrders), &mut arena_shared::protocol::Motion), InPlay>,
+    mut players: Query<(&PlayerId, &mut Pos, &ClassId, &mut PlayerInput, (&AttackState, Has<ControlledBy>, Has<crate::replays::Replay>), &mut Dashing, &Chilled, &Hasted, &InRoom, &Frenzy, Option<&Sluggish>, (&mut Walking, &WalkOrders), (&mut arena_shared::protocol::Motion, &mut Stamina, &mut Rolling)), InPlay>,
 ) {
     let now = timeline.tick().0;
-    for (id, mut pos, class, mut input, (attack, player, replay), mut dashing, chilled, hasted, room, frenzy, sluggish, (mut walking, orders), mut motion) in &mut players {
+    for (id, mut pos, class, mut input, (attack, player, replay), mut dashing, chilled, hasted, room, frenzy, sluggish, (mut walking, orders), (mut motion, mut stamina, mut rolling)) in &mut players {
         // A replay bot plays a player's take back: it walks through its windups as a player does.
         let player = player || replay;
         let map = lobby.map(room);
         let mut next = *dashing;
         let winding = sim::winding_speed(*class, attack);
+        let stepped = sim::walked_input(&input, attack);
         let attack = if player { AttackState { swing: None, ..*attack } } else { *attack };
         // Hasted in its own rift (the most hasting, if it stands in several).
         let boost = rifts.0.iter().filter(|(r, rift)| r == room && rift.owner == id.0 && rift.holds(map, (pos.0, motion.height, class.def().hit_size(false)), now)).fold(1.0f32, |most, (_, rift)| most.max(1.0 + rift.haste));
         let boost = boost * (1.0 + frenzy.at(now as TickTime)) * sluggish.map_or(1.0, |s| s.0) * winding;
-        let mut moving = *motion;
-        pos.set_if_neq(Pos(sim::move_player_boosted(map, pos.0, &input, *class, &attack, &mut next, &mut moving, chilled, hasted, now, boost)));
+        let (mut moving, mut spent, mut rolled) = (*motion, *stamina, *rolling);
+        pos.set_if_neq(Pos(sim::move_player_boosted(map, pos.0, &stepped, *class, &attack, &mut next, &mut moving, (&mut spent, &mut rolled), chilled, hasted, now, boost)));
         dashing.set_if_neq(next);
         motion.set_if_neq(moving);
-        // The press has been taken, or dropped (held, Space jumps again: `PlayerInput::jumping`).
+        stamina.set_if_neq(spent);
+        rolling.set_if_neq(rolled);
+        // The press has been taken, or dropped (held, Space jumps again: `PlayerInput::jumping`),
+        // and a roll's with it.
         input.jump = false;
+        if input.roll != Vec2::ZERO {
+            input.roll = Vec2::ZERO;
+        }
         walking.set_if_neq(Walking(input.walk, orders.received));
         if input.move_to.is_some_and(|point| sim::arrived(map, pos.0, point)) {
             input.move_to = None;

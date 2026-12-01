@@ -12,8 +12,10 @@
     attack: (
         damage: 14,
         attack_ticks: 48,
-        // A long, readable windup: step out of its reach and the swipe misses.
-        windup: 0.55,
+        // A quick swipe, then a long recovery: begun in reach, it lands before prey that only
+        // then turns to walk straight back is out of it; a step aside already under way (or
+        // anything quicker than a walk) still gets clear.
+        windup: 0.21,
         kind: Melee(range: 1.4, width: 0.9),
     ),
     abilities: [],

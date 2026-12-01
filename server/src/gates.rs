@@ -25,18 +25,18 @@ pub(super) fn spawn_gates(commands: &mut Commands, room: InRoom, map: &Map) -> V
 pub(super) struct OnGate(pub(super) bool);
 
 /// A fighter stepping onto an open waygate's end comes out of its other end, standing: its walk
-/// and any dash end there. Both ends close for `GATE_CLOSED_TICKS`. Dummies don't go through.
+/// and any dash or roll end there. Both ends close for `GATE_CLOSED_TICKS`. Dummies don't go through.
 pub(super) fn use_gates(
     timeline: Res<LocalTimeline>,
     mut gates: Query<(Entity, &mut Waygate, &InRoom)>,
-    mut players: Query<(&PlayerId, &mut Pos, &mut PlayerInput, &mut Dashing, &mut OnGate, &InRoom), (InPlay, Without<Dummy>)>,
+    mut players: Query<(&PlayerId, &mut Pos, &mut PlayerInput, (&mut Dashing, &mut Rolling), &mut OnGate, &InRoom), (InPlay, Without<Dummy>)>,
 ) {
     // No map with gates in play anywhere: nothing to step on.
     if gates.is_empty() {
         return;
     }
     let now = timeline.tick().0;
-    for (id, mut pos, mut input, mut dashing, mut on_gate, room) in &mut players {
+    for (id, mut pos, mut input, (mut dashing, mut rolling), mut on_gate, room) in &mut players {
         let under = gates.iter().filter(|(.., r)| *r == room).find_map(|(gate, info, _)| sim::gate_end_at(info, pos.0).map(|end| (gate, end)));
         let stepped_on = !std::mem::replace(&mut on_gate.0, under.is_some());
         let Some((gate, end)) = under.filter(|_| stepped_on) else { continue };
@@ -47,6 +47,10 @@ pub(super) fn use_gates(
         pos.0 = gate.ends[1 - end];
         input.move_to = None;
         dashing.set_if_neq(Dashing::default());
+        // A roll kept from before (over long since) is left be: only one under way is cut short.
+        if rolling.at(now).is_some() {
+            rolling.set_if_neq(Rolling::default());
+        }
         gate.back_at = Some(now + GATE_CLOSED_TICKS);
         debug!(target: "arena_server", player = ?id.0, from = ?gate.ends[end], "through a waygate");
     }

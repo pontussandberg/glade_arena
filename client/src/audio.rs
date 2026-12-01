@@ -20,7 +20,7 @@ pub struct AudioPlugin;
 impl Plugin for AudioPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SoundQueue>();
-        app.add_systems(Update, (swing_sounds, windup_sounds, loose_sounds, dash_sounds, footstep_sounds, heartbeat));
+        app.add_systems(Update, (swing_sounds, windup_sounds, loose_sounds, dash_sounds, roll_sounds, footstep_sounds, heartbeat));
         #[cfg(target_family = "wasm")]
         {
             app.init_non_send::<web::AudioLazy>();
@@ -427,6 +427,18 @@ fn dash_sounds(
             _ => DashVoice::Air,
         };
         queue.add(Sfx::Dash(voice), 0.6).from(pos.0, Reach::Combat).by(id.map(|id| id.0));
+    }
+}
+
+/// Where a roll's sound belongs: every new roll nearby is caught here, once, as a dash is
+/// (`dash_sounds`). It queues nothing: the sound itself is still to be chosen.
+fn roll_sounds(rolls: Query<(Entity, &arena_shared::protocol::Rolling), Changed<arena_shared::protocol::Rolling>>, mut heard: Local<bevy::platform::collections::HashMap<Entity, u32>>) {
+    for (roller, rolling) in &rolls {
+        let Some(roll) = rolling.0 else { continue };
+        if heard.insert(roller, roll.started_at) == Some(roll.started_at) {
+            continue;
+        }
+        // A roll's sound would be queued here (`SoundQueue::add`), from where the roller is.
     }
 }
 

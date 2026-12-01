@@ -1,7 +1,7 @@
 //! A fighter's stat frame: health, move speed, crit chance (hover it for what a crit does), and
 //! the auto-attack's damage and speed, in one panel.
 //! The lobby shows it for the selected fighter; in the arena it sits in the bottom-left corner
-//! for your own, its health live.
+//! for your own, its health live, with your stamina as a thin bar under it.
 //!
 //! Also the words for a class's passive and abilities, which the lobby lists and the action bar
 //! shows as tooltips.
@@ -15,7 +15,7 @@ use crate::Me;
 use crate::arena::palette;
 use crate::arena::palette::ui::ACCENT;
 use crate::lobby;
-use crate::render::{GameUi, ui_text};
+use crate::render::{GameUi, set_fill, ui_text};
 use crate::tooltip::{Side, hover_shows, tip, tip_text};
 
 pub struct StatFramePlugin;
@@ -23,12 +23,15 @@ pub struct StatFramePlugin;
 impl Plugin for StatFramePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_corner);
-        app.add_systems(Update, (spawn_my_frame, update_health, update_live_stats).chain());
+        app.add_systems(Update, (spawn_my_frame, update_health, update_stamina, update_live_stats).chain());
     }
 }
 
 /// The frame's width (pixels).
 const WIDTH: f32 = 260.0;
+
+/// How thick the stamina bar under the health is (pixels).
+const STAMINA_HEIGHT: f32 = 8.0;
 
 /// The bottom-left corner your stat frame sits in.
 #[derive(Component)]
@@ -55,6 +58,10 @@ fn spawn_corner(mut commands: Commands) {
 pub struct HealthParts {
     pub frame: Entity,
     pub text: Entity,
+    /// The stamina bar's fill (`update_stamina`): the arena's frame has one, the lobby's none.
+    pub stamina: Entity,
+    /// And behind it, what was just spent, a moment more.
+    pub stamina_trail: Entity,
     /// The values live in the arena (`update_live_stats`): crit chance and attack speed.
     pub crit: Entity,
     pub speed: Entity,
@@ -79,7 +86,7 @@ pub fn spawn_frame(parent: &mut ChildSpawnerCommands, class: ClassId, style: Fra
         FrameStyle::Card => (auto(), lobby::CARD_PADDING, 0.0, lobby::card_fill()),
     };
     let placeholder = Entity::PLACEHOLDER;
-    let mut parts = HealthParts { frame: placeholder, text: placeholder, crit: placeholder, speed: placeholder, move_speed: placeholder };
+    let mut parts = HealthParts { frame: placeholder, text: placeholder, stamina: placeholder, stamina_trail: placeholder, crit: placeholder, speed: placeholder, move_speed: placeholder };
     parts.frame = parent
         .spawn((
             Node {
@@ -106,6 +113,21 @@ pub fn spawn_frame(parent: &mut ChildSpawnerCommands, class: ClassId, style: Fra
                 row.spawn(ui_text("HEALTH", 11.0, palette::ui::MUTED));
                 parts.text = row.spawn(ui_text(def.max_hp.to_string(), 11.0, palette::ui::TEXT)).id();
             });
+            if style == FrameStyle::Hud {
+                // Named, so it reads as a bar of something and not a rule across the frame.
+                // With what it is and what spends it, on hover, as a stat's row has it.
+                let mut row = frame.spawn(Node { column_gap: px(5.0), align_items: AlignItems::Center, ..default() });
+                row.with_child(ui_text("STAMINA", 11.0, palette::ui::MUTED)).with_child(info_badge());
+                let tip = row.commands().spawn((tip(Side::Above, -4.0, WIDTH - 16.0), Children::spawn(SpawnIter(stamina_lines(def).into_iter().map(tip_text))))).id();
+                row.add_child(tip).insert(hover_shows(tip));
+                frame.spawn((Node { height: px(STAMINA_HEIGHT), ..default() }, BackgroundColor(palette::ui::MUTED.with_alpha(0.3)))).with_children(|track| {
+                    // What was just spent, behind what's left (`feedback::StaminaTrail`).
+                    parts.stamina_trail = track
+                        .spawn((Node { position_type: PositionType::Absolute, left: px(0.0), top: px(0.0), width: percent(100.0), height: percent(100.0), ..default() }, BackgroundColor(Color::WHITE)))
+                        .id();
+                    parts.stamina = track.spawn((Node { width: percent(100.0), height: percent(100.0), ..default() }, BackgroundColor(ACCENT))).id();
+                });
+            }
             for (label, value, tip) in stats(def) {
                 let name = frame
                     .spawn(Node { column_gap: px(5.0), align_items: AlignItems::Center, ..default() })
@@ -162,6 +184,73 @@ fn stats(def: &ClassDef) -> [(&'static str, String, Option<String>); 4] {
         (CRIT_LABEL, crit_text(def, false, false), Some(crit_tip)),
         ("ATTACK DAMAGE", def.attack.damage.to_string(), None),
         (SPEED_LABEL, speed_text(def, false, 0.0), None),
+    ]
+}
+
+/// What a fighter's movement runs on, as the stamina's tooltip tells it: the numbers behind its
+/// sprint, its roll, its bar filling again and its hops (`arena_shared::config`'s, of the same
+/// names).
+struct StaminaRules {
+    sprint_speed: f32,
+    sprint_ticks: u32,
+    roll_speed: f32,
+    roll_ticks: u32,
+    roll_cost: f32,
+    rest_ticks: u32,
+    refill_ticks: u32,
+    hop_most_speed: f32,
+}
+
+/// `def`'s: every fighter's are the same, for now.
+fn stamina_rules(_def: &ClassDef) -> StaminaRules {
+    use arena_shared::config::*;
+    StaminaRules {
+        sprint_speed: SPRINT_SPEED,
+        sprint_ticks: SPRINT_TICKS,
+        roll_speed: ROLL_SPEED,
+        roll_ticks: ROLL_TICKS,
+        roll_cost: ROLL_COST,
+        rest_ticks: STAMINA_REST_TICKS,
+        refill_ticks: STAMINA_REFILL_TICKS,
+        hop_most_speed: HOP_MOST_SPEED,
+    }
+}
+
+/// How much stamina a full bar is, as players read it.
+const FULL_STAMINA: f32 = 100.0;
+
+/// A number as a tooltip has it: whole if it is one, else to a decimal or two.
+fn plain(number: f32) -> String {
+    let text = format!("{number:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The stamina's tooltip for `def`, line by line: how much there is, what a sprint and a roll
+/// spend of it and give for it, how it comes back, and how a hop keeps the speed.
+fn stamina_lines(def: &ClassDef) -> Vec<String> {
+    let rules = stamina_rules(def);
+    let secs = |ticks: u32| ticks as f32 / TICK_HZ as f32;
+    let of_bar = |share: f32| plain((share * FULL_STAMINA).round());
+    let per_second = |ticks: u32| plain((FULL_STAMINA / secs(ticks)).round());
+    let roll_length = def.move_speed * rules.roll_speed * secs(rules.roll_ticks);
+    vec![
+        format!("You have {} stamina. Only sprinting and rolling spend it: attacks and abilities don't.", plain(FULL_STAMINA)),
+        format!(
+            "Sprint (hold Shift): {}% faster, for {} stamina a second, for as long as there's any left.",
+            plain(((rules.sprint_speed - 1.0) * 100.0).round()),
+            per_second(rules.sprint_ticks),
+        ),
+        format!(
+            "Roll (Q left, E right): {} stamina. It throws you {} m sideways at {}x your walking speed.",
+            of_bar(rules.roll_cost),
+            plain((roll_length * 10.0).round() / 10.0),
+            plain(rules.roll_speed),
+        ),
+        format!("It starts to refill {} s after you last spent any, at {} a second.", plain(secs(rules.rest_ticks)), per_second(rules.refill_ticks)),
+        format!(
+            "Jump out of a roll, or right as you land, and you keep your speed, up to {}x walking. Jumps cost no stamina.",
+            plain(rules.hop_most_speed),
+        ),
     ]
 }
 
@@ -288,6 +377,28 @@ fn update_live_stats(
     }
 }
 
+/// Your stamina: as much of its bar filled as your fighter is predicted to have left
+/// (`PredictedWalk`: spent as your keys spend it, not a round trip later), or as the server last
+/// said without a prediction. Behind it, what you just spent, held a moment and then draining
+/// down to it, as the bar over your fighter shows it (`feedback::StaminaTrail`).
+fn update_stamina(
+    time: Res<Time>,
+    me: Query<(Option<&Stamina>, Option<&crate::render::PredictedWalk>, Option<&crate::feedback::StaminaTrail>), (With<Me>, With<PlayerId>)>,
+    frame: Option<Single<&MyFrame>>,
+    mut bars: Query<(&mut Node, &mut BackgroundColor)>,
+) {
+    let (Some(frame), Ok((stamina, predicted, trail))) = (frame, me.single()) else { return };
+    let left = predicted.map(|predicted| predicted.stamina).or(stamina.map(|stamina| stamina.left)).unwrap_or(1.0);
+    if let Ok((mut bar, _)) = bars.get_mut(frame.0.stamina) {
+        set_fill(&mut bar, left);
+    }
+    let (trailing, ink) = trail.map_or((left, Color::WHITE), |trail| trail.shown(time.elapsed_secs()));
+    if let Ok((mut bar, mut color)) = bars.get_mut(frame.0.stamina_trail) {
+        set_fill(&mut bar, trailing.max(left));
+        color.set_if_neq(BackgroundColor(ink));
+    }
+}
+
 /// Your health, as it is.
 fn update_health(
     me: Query<(&ClassId, Option<&Health>, Option<&MaxHealth>), (With<Me>, With<PlayerId>)>,
@@ -302,5 +413,28 @@ fn update_health(
         && text.0 != label
     {
         text.0 = label;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arena_shared::config::*;
+
+    #[test]
+    fn the_stamina_tooltip_tells_the_rules_as_they_are() {
+        let def = ClassId(0).def();
+        let lines = stamina_lines(def);
+        let secs = |ticks: u32| ticks as f32 / TICK_HZ as f32;
+        let told = |line: usize, what: String| assert!(lines[line].contains(&what), "{:?} is not in {:?}", what, lines[line]);
+        told(0, "100 stamina".to_string());
+        told(1, format!("{}% faster", ((SPRINT_SPEED - 1.0) * 100.0).round()));
+        told(1, format!("for {} stamina a second", (100.0 / secs(SPRINT_TICKS)).round()));
+        told(2, format!("{} stamina", (ROLL_COST * 100.0).round()));
+        told(2, format!("{} m sideways", plain((def.move_speed * ROLL_SPEED * secs(ROLL_TICKS) * 10.0).round() / 10.0)));
+        told(3, format!("refill {} s after", plain(secs(STAMINA_REST_TICKS))));
+        told(3, format!("at {} a second", (100.0 / secs(STAMINA_REFILL_TICKS)).round()));
+        // Whole numbers have no decimals, and others no more than they need.
+        assert_eq!([plain(25.0), plain(0.75), plain(2.5), plain(100.0)], ["25", "0.75", "2.5", "100"]);
     }
 }

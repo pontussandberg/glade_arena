@@ -55,7 +55,7 @@ pub(super) fn on_new_link(trigger: On<Add, LinkOf>, mut commands: Commands) {
 }
 
 /// What every fighter is, player or dummy: who, of which class, where and on which side, and
-/// its fight state (health, crowd control, attack and ability), fresh.
+/// its fight state (health, crowd control, attack and ability, stamina), fresh.
 pub(super) fn fighter(id: PeerId, class: ClassId, room: InRoom, team: Team, at: Vec2) -> impl Bundle {
     (
         PlayerId(id),
@@ -64,6 +64,7 @@ pub(super) fn fighter(id: PeerId, class: ClassId, room: InRoom, team: Team, at: 
         (Health(class.def().max_hp), MaxHealth(class.def().max_hp)),
         (Chilled::default(), Hasted::default(), Frenzy::default(), Fury::default(), RecentHits::default()),
         (AttackState::default(), Cooldowns::default(), Dashing::default(), arena_shared::protocol::Motion::default(), LastSwing::default(), Walking::default(), WalkOrders::default()),
+        (Stamina::default(), Rolling::default()),
     )
 }
 
@@ -107,11 +108,11 @@ pub(crate) fn spawn_shopkeeper(commands: &mut Commands, room: InRoom, at: Vec2) 
 pub(super) fn place_players(
     mut commands: Commands,
     lobby: Res<Lobby>,
-    mut players: Query<(Entity, &PlayerId, &InRoom, &mut Pos, Option<&mut PlayerInput>, Has<NeedsSpawnPoint>, Has<Replicate>)>,
+    mut players: Query<(Entity, &PlayerId, &InRoom, &mut Pos, (Option<&mut PlayerInput>, Option<&mut Rolling>), Has<NeedsSpawnPoint>, Has<Replicate>)>,
 ) {
     let mut placed: Vec<(InRoom, Vec2)> =
         players.iter().filter(|(.., waiting, _)| !waiting).map(|(_, _, room, pos, ..)| (*room, pos.0)).collect();
-    for (entity, id, room, mut pos, input, waiting, replicated) in &mut players {
+    for (entity, id, room, mut pos, (input, rolling), waiting, replicated) in &mut players {
         if !waiting {
             continue;
         }
@@ -120,6 +121,11 @@ pub(super) fn place_players(
         // Wherever it was walking to before, it doesn't walk there from here.
         if let Some(mut input) = input {
             input.move_to = None;
+        }
+        // Nor does a roll it was in the middle of (a living fighter moved with its room's map)
+        // throw it on from here.
+        if let Some(mut rolling) = rolling {
+            rolling.set_if_neq(Rolling::default());
         }
         let mut player = commands.entity(entity);
         player.try_remove::<NeedsSpawnPoint>();
@@ -135,10 +141,10 @@ pub(super) fn respawn(
     mut commands: Commands,
     timeline: Res<LocalTimeline>,
     // Dummies come back on the spot instead (`restore_dummies`); zombies don't (`bury_zombies`).
-    mut dead: Query<(Entity, &MaxHealth, &mut Health, (&mut Chilled, &mut Hasted, &mut Frenzy, &mut Fury), &mut AttackState, (&mut Cooldowns, &mut Dashing), &mut Dead), (Without<Dummy>, Without<Zombie>, Without<Decoy>, Without<crate::replays::Replay>)>,
+    mut dead: Query<(Entity, &MaxHealth, &mut Health, (&mut Chilled, &mut Hasted, &mut Frenzy, &mut Fury), &mut AttackState, (&mut Cooldowns, &mut Dashing, &mut Stamina, &mut Rolling), &mut Dead), (Without<Dummy>, Without<Zombie>, Without<Decoy>, Without<crate::replays::Replay>)>,
 ) {
     let now = timeline.tick().0;
-    for (player, max, mut health, (mut chilled, mut hasted, mut frenzy, mut fury), mut attack, (mut cooldowns, mut dashing), mut dead) in &mut dead {
+    for (player, max, mut health, (mut chilled, mut hasted, mut frenzy, mut fury), mut attack, (mut cooldowns, mut dashing, mut stamina, mut rolling), mut dead) in &mut dead {
         if !dead.placed && now + PLACE_BEFORE_RESPAWN_TICKS >= dead.respawn_at {
             dead.placed = true;
             commands.entity(player).try_insert(NeedsSpawnPoint);
@@ -154,6 +160,8 @@ pub(super) fn respawn(
             // Practice's No cooldowns stays as it was.
             *cooldowns = Cooldowns { free: cooldowns.free, ..default() };
             *dashing = Dashing::default();
+            stamina.set_if_neq(Stamina::default());
+            rolling.set_if_neq(Rolling::default());
             commands.entity(player).remove::<Dead>();
             debug!(target: "arena_server", ?player, "respawned");
         }

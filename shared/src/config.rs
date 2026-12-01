@@ -14,7 +14,7 @@ pub const SERVER_PORT: u16 = 5888;
 pub const GAME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Includes the class file's hash: clients built with different class numbers can't connect.
-pub const PROTOCOL_ID: u64 = 0xA4E7_000E ^ crate::classes::classes_hash();
+pub const PROTOCOL_ID: u64 = 0xA4E7_0011 ^ crate::classes::classes_hash();
 /// Netcode key shared by server and client. Fine for local dev; real auth will have the
 /// account service mint connect tokens instead (see README).
 pub const DEV_PRIVATE_KEY: [u8; 32] = [0; 32];
@@ -89,6 +89,33 @@ pub const AIR_CONTROL_SPEED: f32 = 0.6;
 /// sped up toward, and how hard, not how fast it's going, so it slows to it on the ground in a
 /// few steps and hardly at all in the air.
 pub const DRAW_SPEED: f32 = 0.5;
+// Stamina (`protocol::Stamina`): the one bar a fighter's movement spends, sprinting and rolling.
+/// How many times as fast as it walks a fighter sprints, and how long a full bar lasts it.
+pub const SPRINT_SPEED: f32 = 1.5;
+pub const SPRINT_TICKS: u32 = 5 * TICK_HZ as u32 / 2;
+/// How long after a fighter last spent any its bar waits before it starts to refill (from the
+/// latest spending, however little: spending it in dribbles keeps it from ever filling), and
+/// how long an empty one then takes to fill.
+pub const STAMINA_REST_TICKS: u32 = 5 * TICK_HZ as u32 / 4;
+pub const STAMINA_REFILL_TICKS: u32 = 3 * TICK_HZ as u32;
+// A roll (`protocol::Rolling`): a quick burst over the ground, sideways of where the camera
+// looks, on the same stamina. It dodges by getting out of the way: nothing it's hit by misses.
+/// How many times as fast as it walks a fighter rolls, and for how long: together, how far.
+pub const ROLL_SPEED: f32 = 2.0;
+pub const ROLL_TICKS: u32 = 3 * TICK_HZ as u32 / 8;
+/// How much of the bar (a share of it) a roll costs: with less left there's no roll. Nothing
+/// else holds the next roll back: one may start in the middle of another.
+pub const ROLL_COST: f32 = 0.25;
+// Hops (`sim::move_player`): speed above a walk (a roll's burst, a sprint's) is the ground's to
+// rub off, unless the fighter is off it again at once. Jumping costs no stamina.
+/// Taking off, how much of its speed above its walking pace a fighter keeps (a share of that
+/// extra), each jump; and the most it takes off with, as a multiple of its walking pace, which
+/// the air's steering can't take it past either.
+pub const HOP_KEEP: f32 = 0.95;
+pub const HOP_MOST_SPEED: f32 = 2.0;
+/// For how long after it comes down (or out of a roll) the ground leaves a fighter the speed it
+/// has above a walk: a jump within that keeps it, and after it the ground rubs it off.
+pub const HOP_WINDOW_TICKS: u32 = 4;
 /// How far below a walker's feet the ground may fall away in a tick and still be walked down
 /// (a slope); farther is a ledge, stepped off into the air.
 pub const STEP_DOWN: f32 = 0.4;

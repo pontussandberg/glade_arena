@@ -260,7 +260,7 @@ pub(super) fn attack(
     timeline: Res<LocalTimeline>,
     lobby: Res<Lobby>,
     mut attackers: Query<
-        (Entity, &PlayerId, &ClassId, &Pos, &mut PlayerInput, &mut AttackState, &mut LastSwing, (&InRoom, &Team), (&Frenzy, Option<&Fury>, Option<&PracticeHaste>), (&mut Cooldowns, Option<&Might>, Option<&arena_shared::items::Satchel>), (Has<ControlledBy>, Has<crate::replays::Replay>), Option<&arena_shared::protocol::Motion>),
+        (Entity, &PlayerId, &ClassId, &Pos, &mut PlayerInput, &mut AttackState, &mut LastSwing, (&InRoom, &Team), (&Frenzy, Option<&Fury>, Option<&PracticeHaste>), (&mut Cooldowns, Option<&Might>, Option<&arena_shared::items::Satchel>), (Has<ControlledBy>, Has<crate::replays::Replay>), (Option<&arena_shared::protocol::Motion>, &Rolling)),
         InPlay,
     >,
     mut targets: Targets,
@@ -268,13 +268,14 @@ pub(super) fn attack(
     mut log: ResMut<HitLog>,
 ) {
     let now = timeline.tick();
-    for (entity, id, class, pos, mut input, mut state, mut last_swing, (room, team), (frenzy, fury, practice), (mut cooldowns, might, satchel), (player, replay), motion) in &mut attackers {
+    for (entity, id, class, pos, mut input, mut state, mut last_swing, (room, team), (frenzy, fury, practice), (mut cooldowns, might, satchel), (player, replay), (motion, rolling)) in &mut attackers {
         // A replay bot plays a player's take back: its aim and shots work as a player's.
         let player = player || replay;
         let might = might_of(might);
         let side = (*room, *team);
-        // Knocked up: no attacking; one winding up is lost.
-        if targets.get(entity).is_ok_and(|(.., chilled, _, _, _)| chilled.lifted_at(now.0)) {
+        // Knocked up, or rolling (this tick's step has started the roll: `move_players`): no
+        // attacking; one winding up is lost.
+        if sim::rolls_through(rolling, now.0) || targets.get(entity).is_ok_and(|(.., chilled, _, _, _)| chilled.lifted_at(now.0)) {
             input.fire = false;
             state.set_if_neq(sim::interrupt_attack(*state));
             continue;

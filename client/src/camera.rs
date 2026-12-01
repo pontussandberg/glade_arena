@@ -11,7 +11,7 @@
 
 use arena_shared::classes::ClassId;
 use arena_shared::config::{ACTION_LOOK_HEIGHT, ACTION_SHOULDER};
-use arena_shared::protocol::{Motion, PlayerId};
+use arena_shared::protocol::{Chilled, Motion, PlayerId};
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseMotion, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions};
@@ -434,6 +434,7 @@ fn first_person(keys: Res<ButtonInput<KeyCode>>, typing: Option<Res<crate::brows
 #[allow(clippy::too_many_arguments)]
 fn follow_camera(
     time: Res<Time>,
+    clock: crate::feedback::AttackClock,
     map: Res<crate::rooms::CurrentMap>,
     // Written only on wasm: the browser's own ESC is pressed into it.
     #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))] mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -447,8 +448,8 @@ fn follow_camera(
     mut mode: ResMut<CameraMode>,
     settings: Res<crate::settings::Settings>,
     // Its own transform, set this frame (`GlobalTransform` lags a frame and would jitter).
-    me: Query<(Entity, &Transform, &ClassId, Option<&Motion>, Option<&crate::render::PredictedWalk>), (With<Me>, With<PlayerId>, Without<CameraRig>)>,
-    fighters: Query<(Entity, &Transform, &ClassId, Option<&Motion>, Option<&crate::render::PredictedWalk>), (With<PlayerId>, Without<CameraRig>)>,
+    me: Query<(Entity, &Transform, &ClassId, Option<&Motion>, Option<&crate::render::PredictedWalk>, Option<&Chilled>, Has<Me>), (With<Me>, With<PlayerId>, Without<CameraRig>)>,
+    fighters: Query<(Entity, &Transform, &ClassId, Option<&Motion>, Option<&crate::render::PredictedWalk>, Option<&Chilled>, Has<Me>), (With<PlayerId>, Without<CameraRig>)>,
     mut camera: Single<&mut Transform, With<CameraRig>>,
     window: Single<(&mut Window, &mut CursorOptions)>,
 ) {
@@ -536,12 +537,13 @@ fn follow_camera(
     if watched.is_none() && mode.watching.is_some() {
         mode.watching = None;
     }
-    let Some((_, at, _, motion, predicted)) = watched.or(me.single().ok()) else { return };
+    let Some((_, at, _, motion, predicted, chilled, is_me)) = watched.or(me.single().ok()) else { return };
     let (forward, right) = mode.ground_axes();
     let pivot = arena::to_gameplay(at.translation);
     // Follow its feet (not its posed, leaning body): as high as it is, on the ground or up in
-    // a jump or a fall.
-    let lift = crate::render::shown_height(map.map(), motion, predicted, pivot);
+    // a jump or a fall, and knocked up, that far off it, on the clock its body is posed by
+    // (`rig::pose_rigs`), so the view rises and comes down with the body.
+    let lift = crate::render::shown_height(map.map(), motion, predicted, pivot) + chilled.map_or(0.0, |chilled| crate::render::knocked_up(chilled, clock.now(is_me)));
     let map = map.map();
     // In first person, at the eyes: where the shoulder camera's line of sight turns about, but
     // in the middle of the fighter.

@@ -748,13 +748,108 @@ pub struct Motion {
     pub along: Vec2,
     pub rise: f32,
     pub height: f32,
+    /// The tick it last came down onto the ground out of the air, or out of a roll (`None`:
+    /// never): for a short while after, the ground leaves it the speed it has above a walk
+    /// (`HOP_WINDOW_TICKS`).
+    pub landed_at: Option<u32>,
 }
 
 impl Motion {
     /// Still, its feet `height` high, and there through this tick's fall (`sim::move_player`):
     /// held on the face of what it climbs, or put down somewhere.
     pub fn held(height: f32) -> Motion {
-        Motion { along: Vec2::ZERO, rise: crate::config::RISE_GRAVITY * crate::config::TICK_DT, height }
+        Motion { along: Vec2::ZERO, rise: crate::config::RISE_GRAVITY * crate::config::TICK_DT, height, landed_at: None }
+    }
+}
+
+/// What a fighter's movement runs on: one bar, spent by sprinting (`PlayerInput::sprint`) and by
+/// each roll (`PlayerInput::roll`), and filling again once it has spent none for a while
+/// (`STAMINA_REST_TICKS`). Stepped with its
+/// movement (`sim::move_player`), each tick. Server-authoritative, replicated; our own is
+/// predicted along with our position (`render::glide`). Attacks and abilities don't touch it.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Stamina {
+    /// How much is left: from none (0) to a full bar (1).
+    pub left: f32,
+    /// The tick it last spent any.
+    pub spent_at: u32,
+    /// Whether it sprinted on its last step.
+    pub sprinting: bool,
+}
+
+impl Default for Stamina {
+    /// A full bar.
+    fn default() -> Self {
+        Stamina { left: 1.0, spent_at: 0, sprinting: false }
+    }
+}
+
+impl Stamina {
+    /// One tick of it, at `tick`: whether its fighter sprints this tick, which it does if it's
+    /// `asked` to (Shift held, and walking where a sprint counts: `sim::move_player_boosted`)
+    /// and has any left, however little. Sprinting spends it; else it fills, once it has rested
+    /// since it last spent any: from a sprint, and from a roll, which it rests from only once
+    /// that's over (`rolling`).
+    pub fn step(&mut self, asked: bool, rolling: bool, tick: u32) -> bool {
+        use crate::config::{SPRINT_TICKS, STAMINA_REFILL_TICKS, STAMINA_REST_TICKS};
+        // Any left: not the dust a bar run empty a tick at a time may be left with.
+        let sprints = asked && !rolling && self.left >= 0.5 / SPRINT_TICKS as f32;
+        if sprints {
+            self.left = (self.left - 1.0 / SPRINT_TICKS as f32).max(0.0);
+            self.spent_at = tick;
+        } else if rolling {
+            self.spent_at = tick;
+        } else if self.left < 1.0 && tick.saturating_sub(self.spent_at) >= STAMINA_REST_TICKS {
+            self.left = (self.left + 1.0 / STAMINA_REFILL_TICKS as f32).min(1.0);
+        }
+        self.sprinting = sprints;
+        sprints
+    }
+
+    /// Pays for a roll starting at `tick` (`ROLL_COST`), if there's that much left: whether it
+    /// could.
+    pub fn roll(&mut self, tick: u32) -> bool {
+        let pays = self.left >= crate::config::ROLL_COST;
+        if pays {
+            self.left -= crate::config::ROLL_COST;
+            self.spent_at = tick;
+        }
+        pays
+    }
+}
+
+/// A roll: thrown `dir` over the ground from `started_at` for `ROLL_TICKS`, at `ROLL_SPEED`
+/// times its walking speed (`sim::move_player_boosted`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Roll {
+    pub started_at: u32,
+    pub dir: Vec2,
+}
+
+impl Roll {
+    /// Whether it's still going at `tick`.
+    pub fn under_way(&self, tick: u32) -> bool {
+        (self.started_at..self.started_at + crate::config::ROLL_TICKS).contains(&tick)
+    }
+
+    /// How far through it is at `now` (a fractional tick, for drawing in between), from 0 to 1:
+    /// `None` before it and once it's over.
+    pub fn progress(&self, now: TickTime) -> Option<f32> {
+        let through = ticks_since(now, self.started_at) / crate::config::ROLL_TICKS as f32;
+        (0.0..1.0).contains(&through).then_some(through)
+    }
+}
+
+/// A fighter's latest roll, under way or over (kept till its next); none yet, or one cut short
+/// (held in place, dashing off, jumped out of). Server-authoritative, replicated and shown like `Dashing`; our own is predicted along
+/// with our position (`render::glide`).
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default, Reflect)]
+pub struct Rolling(pub Option<Roll>);
+
+impl Rolling {
+    /// The roll under way at `tick`, if one is.
+    pub fn at(&self, tick: u32) -> Option<Roll> {
+        self.0.filter(|roll| roll.under_way(tick))
     }
 }
 
@@ -764,7 +859,7 @@ fn lerp_motion(start: Motion, end: Motion, t: f32) -> Motion {
     if (start.height - end.height).abs() > crate::config::JUMP {
         return start;
     }
-    Motion { along: start.along.lerp(end.along, t), rise: start.rise + (end.rise - start.rise) * t, height: start.height + (end.height - start.height) * t }
+    Motion { along: start.along.lerp(end.along, t), rise: start.rise + (end.rise - start.rise) * t, height: start.height + (end.height - start.height) * t, landed_at: start.landed_at }
 }
 
 impl Projectile {
@@ -807,6 +902,15 @@ pub struct PlayerInput {
     pub jump: bool,
     /// Space held, as the client last said (`PlayerCommand::Jump`): the server's.
     pub jump_held: bool,
+    /// Shift held (`PlayerCommand::Sprint`): sprint, while its keys walk it over the ground and
+    /// its stamina lasts (`Stamina`), and no attack of its is winding up (`sim::walked_input`).
+    #[serde(default)]
+    pub sprint: bool,
+    /// Q or E pressed since the last tick (`PlayerCommand::Roll`): roll this way, if it can
+    /// (`sim::move_player_boosted`; else it's dropped). The sim normalizes it; zero is no roll.
+    /// Used up by the next tick, as a jump's press is.
+    #[serde(default)]
+    pub roll: Vec2,
     /// Abilities' keys pressed since the last tick, in order (`order_cast`), each used toward its
     /// own aim. Set by `PlayerCommand::Cast`, used up by the next tick, whether or not they could
     /// be used (as in League).
@@ -821,6 +925,7 @@ impl PlayerInput {
     pub fn sound(&self) -> bool {
         self.move_to.is_none_or(Vec2::is_finite)
             && self.walk.is_finite()
+            && self.roll.is_finite()
             && self.aim.is_finite()
             && self.climb.abs() <= crate::config::MOST_CLIMB
             && (0.0..=crate::config::ACTION_SHOULDER).contains(&self.aside)
@@ -850,7 +955,7 @@ impl PlayerInput {
 }
 
 /// What a client tells the server its player should do: sent when it happens. Walks, attacks,
-/// jumps and draws carry the tick the client's prediction steps them from, and the server holds
+/// jumps, sprints, rolls and draws carry the tick the client's prediction steps them from, and the server holds
 /// each until that tick (`orders`), so the two agree; everything else is applied the moment it
 /// arrives, and shows once the server's next update comes back.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -883,6 +988,14 @@ pub enum PlayerCommand {
     /// so the prediction walks it as the server does: a shot is held drawn while it's down
     /// (`PlayerInput::draw`). Sent as it changes.
     Draw(bool, u32),
+    /// Shift held down (true) or let go: sprint (`PlayerInput::sprint`), from the tick given, as
+    /// a walk is (`Walk`), so the prediction sprints and spends its stamina just as the server
+    /// does. Sent as it changes.
+    Sprint(bool, u32),
+    /// Q or E: roll this way (`PlayerInput::roll`: to the left or the right of where the camera
+    /// looks), on the tick given, as a walk is (`Walk`), so the prediction rolls just when the
+    /// server does. Each press is its own.
+    Roll(Vec2, u32),
 }
 
 impl PlayerCommand {
@@ -921,6 +1034,8 @@ impl PlayerCommand {
                 input.jump_held = held;
             }
             PlayerCommand::Draw(held, _) => input.draw = held,
+            PlayerCommand::Sprint(held, _) => input.sprint = held,
+            PlayerCommand::Roll(dir, _) => input.roll = if dir.is_finite() { dir } else { Vec2::ZERO },
         }
     }
 }
@@ -1129,6 +1244,8 @@ impl Plugin for ProtocolPlugin {
         app.component::<Cooldowns>().replicate().add_interpolation_with(hold);
         app.component::<Dashing>().replicate().add_interpolation_with(hold);
         app.component::<Motion>().replicate().add_interpolation_with(lerp_motion);
+        app.component::<Stamina>().replicate();
+        app.component::<Rolling>().replicate().add_interpolation_with(hold);
         // Projectiles fly on rails: clients draw them from this alone (`sim::projectile_pos`).
         app.component::<Projectile>().replicate();
     }

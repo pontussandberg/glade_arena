@@ -116,6 +116,28 @@ const STRIDES_PER_METER: f32 = 0.4;
 pub(crate) fn drawn_size(class: ClassId, elite: bool) -> f32 {
     class.def().hit_size(elite)
 }
+
+/// How tall `figure` stands, from under its feet to the top of its head (hood, hat and all) or
+/// of whatever of its body reaches higher, at the figure's own scale (`Moves::scale`) and before
+/// a fighter's size (`drawn_size`), so what hangs over a fighter's head (its bars) clears it
+/// whichever figure it is. Every figure's is worked out from its meshes the first time any is
+/// asked for, which `load_rigs` does as the game starts: asked every frame for every fighter
+/// with a bar, it only looks the height up.
+pub(crate) fn figure_top(figure: &str) -> f32 {
+    use bevy::camera::primitives::MeshAabb;
+    static TOPS: std::sync::OnceLock<Vec<(&str, f32)>> = std::sync::OnceLock::new();
+    let tops = TOPS.get_or_init(|| {
+        let top = |mesh: &Mesh| mesh.compute_aabb().map_or(0.0, |aabb| aabb.center.y + aabb.half_extents.y);
+        arena::FIGHTER_LOOKS
+            .iter()
+            .map(|&figure| {
+                let head = RIG_NECK.y + top(&arena::fighter_rig(figure).head);
+                (figure, head.max(top(&arena::fighter_mesh(figure))) * moves(figure).scale)
+            })
+            .collect()
+    });
+    tops.iter().find(|(known, _)| *known == figure).unwrap_or_else(|| unreachable!("no figure {figure:?} (add it to FIGHTER_LOOKS)")).1
+}
 /// A weapon that grows to strike (a class with a `follow_up`: as it's drawn, and while that's
 /// armed): how much bigger it grows, how quickly it grows to stay armed (per second,
 /// exponential), and how much further its strike smears out, so it reaches its lane's far end.
@@ -152,6 +174,10 @@ const DASH_STRIDE: f32 = 0.45;
 const DASH_ARMS: f32 = 0.5;
 /// How far (radians) the lead knee bends over the foot in the lunge.
 const DASH_KNEE: f32 = 0.55;
+/// Rolling, a fighter throws itself over the way it rolls, knees tucked, and comes back up as
+/// the roll ends: how far it leans over at the middle of it, and how far its knees bend (radians).
+const ROLL_LEAN: f32 = 0.7;
+const ROLL_KNEES: f32 = 0.8;
 /// Knocked off its feet, a fighter staggers: how far back it's thrown (radians), how far its
 /// arms fly up and how far its knees buckle, at the top of the knock-up.
 const STAGGER_LEAN: f32 = 0.5;
@@ -277,6 +303,8 @@ fn load_rigs(
             (c, handles)
         })
         .collect();
+    // Every figure's height, measured now and not at the first bar drawn over one.
+    figure_top(arena::FIGHTER_LOOKS[0]);
     commands.insert_resource(RigAssets { meshes: rigs, eye_glow: materials.add(arena::glow(arena::palette::SOUL, EYE_GLOW)) });
 }
 
@@ -406,11 +434,18 @@ fn rate(time: &Time, per_second: f32) -> f32 {
 /// A dash taken mid-windup doesn't turn it at all: it holds its look through the dash and after,
 /// until its next attack, or until it walks off once the dash is over (`STEADY_SETTLE` after, so
 /// the dash's own last steps don't count). A dash in the backswing cuts it short and turns it
-/// to the dash, like walking off.
-fn turn_fighters(time: Res<Time>, mode: Res<crate::camera::CameraMode>, mut fighters: Query<(&mut Facing, &Pos, &AttackState, &Dashing, Option<&HitSquash>, Has<Me>)>) {
+/// to the dash, like walking off. Nor does a roll: it goes over sideways, still looking where it
+/// looked.
+fn turn_fighters(
+    time: Res<Time>,
+    clock: Option<AttackClock>,
+    mode: Res<crate::camera::CameraMode>,
+    mut fighters: Query<(&mut Facing, &Pos, &AttackState, &Dashing, Option<&Rolling>, Option<&HitSquash>, Has<Me>)>,
+) {
     let turn = rate(&time, TURN_RATE);
     let now = time.elapsed_secs();
-    for (mut facing, pos, attack, dashing, squash, me) in &mut fighters {
+    for (mut facing, pos, attack, dashing, rolling, squash, me) in &mut fighters {
+        let rolling = clock.as_ref().zip(rolling.and_then(|rolling| rolling.0)).is_some_and(|(clock, roll)| roll.progress(clock.now(me)).is_some());
         let moved = pos.0 - facing.last_pos;
         let mut steady = facing.steady;
         let mut dash_seen = facing.dash_seen;
@@ -435,7 +470,7 @@ fn turn_fighters(time: Res<Time>, mode: Res<crate::camera::CameraMode>, mut figh
         let wants = match (attack.winding_up(), dashing.0) {
             (Some(windup), _) => windup.dir,
             _ if me && mode.watching().is_none() => mode.forward(),
-            _ if steady.is_some() => facing.look,
+            _ if steady.is_some() || rolling => facing.look,
             (None, Some(dash)) => dash.dir,
             (None, None) if moved.length() > 0.01 && !shoved => moved.normalize(),
             (None, None) => facing.look,
@@ -476,7 +511,7 @@ fn pose_rigs(
         &mut HeldAt,
         &ClassId,
         &AttackState,
-        (&Cooldowns, &Dashing),
+        (&Cooldowns, &Dashing, Option<&Rolling>),
         Option<&SeenThrows>,
         Has<Me>,
         Option<&HitSquash>,
@@ -491,11 +526,20 @@ fn pose_rigs(
     let ease_walk = rate(&time, WALK_RATE);
     let dt = time.delta_secs().min(0.1);
     let wall_clock = time.elapsed_secs();
-    for (mut rig, facing, mut body, mut held_at, class, attack, (cooldowns, dashing), seen, is_me, squash, mut footfalls, chilled, motion, predicted, edged) in &mut rigs {
+    for (mut rig, facing, mut body, mut held_at, class, attack, (cooldowns, dashing, rolling), seen, is_me, squash, mut footfalls, chilled, motion, predicted, edged) in &mut rigs {
         let rig = &mut *rig;
-        // Dashing, it glides along in its pose without a stride, thrown into a lunge.
-        let gliding = dashing.0.is_some();
-        rig.glide += (if gliding { 1.0 } else { 0.0 } - rig.glide) * rate(&time, GLIDE_RATE);
+        // Rolling: which way and how far through it is. Ours as it's predicted, from the key;
+        // another's on the timeline it's drawn on.
+        let roll = if is_me && predicted.is_some() {
+            predicted.and_then(|predicted| predicted.roll)
+        } else {
+            let now = clock.as_ref().map_or(0.0, |clock| clock.now(is_me));
+            rolling.and_then(|rolling| rolling.0).and_then(|roll| roll.progress(now).map(|through| (roll.dir, through)))
+        };
+        // Dashing, it glides along in its pose without a stride, thrown into a lunge; rolling,
+        // it's off its feet too.
+        let gliding = dashing.0.is_some() || roll.is_some();
+        rig.glide += (if dashing.0.is_some() { 1.0 } else { 0.0 } - rig.glide) * rate(&time, GLIDE_RATE);
         // A jump (a spawn, a waygate, a correction) is no stride at all. Backing away (walking
         // against its look: the action camera's S) runs the stride backward, so the legs
         // retreat rather than moonwalk.
@@ -649,12 +693,20 @@ fn pose_rigs(
             let span = chilled.lifted;
             if span.covers(now) { (ticks_since(now, span.from) / (span.until - span.from).max(1) as f32 * std::f32::consts::PI).sin() } else { 0.0 }
         });
-        target.lean += BREATH_LEAN * breath - DASH_LEAN * lunge + STAGGER_LEAN * stagger;
+        // Rolling, it goes over the way it rolls (sideways of its look, or along it) and back
+        // up, most at the middle of the roll, its knees tucked.
+        let (roll_aside, roll_ahead) = roll.map_or((0.0, 0.0), |(dir, through)| {
+            let over = (through * std::f32::consts::PI).sin();
+            (dir.dot(Vec2::new(facing.look.y, -facing.look.x)) * over, dir.dot(facing.look) * over)
+        });
+        let tuck = roll_aside.abs().max(roll_ahead.abs());
+        target.side_lean += ROLL_LEAN * roll_aside;
+        target.lean += BREATH_LEAN * breath - DASH_LEAN * lunge + STAGGER_LEAN * stagger - ROLL_LEAN * roll_ahead;
         target.head_dip += 0.4 * BREATH_LEAN * breath - 0.12 * lunge - 0.3 * stagger;
         target.lead_leg += DASH_STRIDE * lunge;
         target.back_leg -= DASH_STRIDE * lunge;
-        target.lead_knee += DASH_KNEE * lunge + STAGGER_KNEES * stagger;
-        target.back_knee += STAGGER_KNEES * stagger;
+        target.lead_knee += DASH_KNEE * lunge + STAGGER_KNEES * stagger + ROLL_KNEES * tuck;
+        target.back_knee += STAGGER_KNEES * stagger + ROLL_KNEES * tuck;
         target.lead_arm += STAGGER_ARMS * stagger - DASH_ARMS * lunge;
         target.weapon_arm += 0.6 * STAGGER_ARMS * stagger - DASH_ARMS * lunge * if moves.rests { 0.3 } else { 1.0 };
         let angles = rig.joints.follow(&target, dt, moves);
@@ -663,9 +715,10 @@ fn pose_rigs(
         aimed.add(&fidget, 1.0);
         let walk = rig.walking * free;
         // As high as it is: on the ground where it stands, or up in a jump or a fall
-        // (`render::shown_height`).
+        // (`render::shown_height`), and knocked up, that far off it (`render::knocked_up`).
         let at = arena::to_gameplay(body.translation);
-        let height = map.as_ref().map_or(0.0, |map| crate::render::shown_height(map.map(), motion, predicted, at));
+        let height = map.as_ref().map_or(0.0, |map| crate::render::shown_height(map.map(), motion, predicted, at))
+            + chilled.map_or(0.0, |chilled| crate::render::knocked_up(chilled, now));
         let pose = |angles: &Angles| assemble(moves, angles, &aimed, facing.look, stride, walk, stretch * smear, blade, free);
         // A blade striking meets the ground where it is.
         let posed = match (&map, edged) {
@@ -862,4 +915,18 @@ mod tests {
     /// rate: the arm snaps through the throw in a few frames at the lowest, which only roughly
     /// follow it.
     const RELEASE_HEIGHT_SLACK: [(f32, f32); 3] = [(30.0, 0.15), (60.0, 0.04), (144.0, 0.02)];
+}
+
+#[cfg(test)]
+mod figure_tests {
+    /// Every figure stands taller than its neck and no taller than a figure could: the height
+    /// its bars hang over is its own, worked out from its meshes.
+    #[test]
+    fn every_figure_has_a_top_over_its_neck() {
+        for figure in crate::arena::FIGHTER_LOOKS {
+            let (top, neck) = (super::figure_top(figure), super::RIG_NECK.y * super::moves(figure).scale);
+            println!("{figure}: {top:.2} m to the top of its head, neck at {neck:.2}");
+            assert!(top > neck + 0.1 && top < neck + 1.2, "{figure} stands {top} m tall with its neck at {neck}");
+        }
+    }
 }
